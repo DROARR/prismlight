@@ -26,6 +26,10 @@ public sealed class Settings
     public string HueBridgeIp { get; set; } = "";
     public string HueAppKey { get; set; } = "";
     public List<string> HueLights { get; set; } = new();
+    /// <summary>Selected Hue rooms/zones/entertainment areas (bridge group ids). Each becomes a device in the chain.</summary>
+    public List<string> HueGroups { get; set; } = new();
+    /// <summary>Entertainment streaming key from pairing (empty = paired before streaming support; re-pair to get it).</summary>
+    public string HueClientKey { get; set; } = "";
 
     public string OpenRgbHost { get; set; } = "127.0.0.1";
     public int OpenRgbPort { get; set; } = 6742;

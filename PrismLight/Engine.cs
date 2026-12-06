@@ -22,7 +22,12 @@ public sealed class Engine : IDisposable
     Rgb[] _frame = Array.Empty<Rgb>();
     (int deviceIndex, int start, int count)[] _spans = Array.Empty<(int, int, int)>();
     readonly Dictionary<int, Color[]> _lastSent = new();
-    int _hueStart, _hueCount;
+    // Hue: catalogue of rooms/zones/areas from the bridge, and where each Hue light sits in the frame
+    List<HueGroup> _hueCatalog = new();
+    int[] _hueRestLeds = Array.Empty<int>(), _hueStreamLeds = Array.Empty<int>();
+    readonly HueStreamer _stream = new();
+    public IReadOnlyList<HueGroup> HueCatalog => _hueCatalog;
+    public string HueStatus => _stream.Status;
 
     readonly AudioAnalyzer _audio = new();
     readonly CpuMonitor _cpu = new();
@@ -56,8 +61,11 @@ public sealed class Engine : IDisposable
         var old = _settings;
         _settings = s.Clone();
         if (!old.DeviceOrder.SequenceEqual(s.DeviceOrder) || !old.DisabledDevices.SequenceEqual(s.DisabledDevices)
-            || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights) || old.HueAppKey != s.HueAppKey)
+            || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights))
             _layoutDirty = true;
+        if (old.HueAppKey != s.HueAppKey || old.HueBridgeIp != s.HueBridgeIp || old.HueClientKey != s.HueClientKey
+            || !old.HueGroups.SequenceEqual(s.HueGroups) || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights))
+            _rescan = true; // re-reads the bridge and updates the device list
         if (old.OpenRgbHost != s.OpenRgbHost || old.OpenRgbPort != s.OpenRgbPort) { Disconnect(); _nextConnect = DateTime.MinValue; }
         if (old.ZoneSizes.Count != s.ZoneSizes.Count || old.ZoneSizes.Any(kv => !s.ZoneSizes.TryGetValue(kv.Key, out var v) || v != kv.Value))
             _rescan = true; // ScanDevices applies the new sizes
@@ -124,7 +132,7 @@ public sealed class Engine : IDisposable
                 Preview = (_leds, shown);
                 Send(shown);
                 ReassertDirect();
-                if (_hueCount > 0) _hue.Push(shown.AsSpan(_hueStart, _hueCount));
+                PushHue(shown);
             }
             catch (Exception ex)
             {
@@ -188,49 +196,111 @@ public sealed class Engine : IDisposable
         }
         ResizableZones = _devices.SelectMany(d => d.Zones.Where(z => z.LedsMax > z.LedsMin)
             .Select(z => (Key(d) + "|" + z.Name, d.Name, z.Name, (int)z.LedCount, (int)Math.Min(z.LedsMax, 300)))).ToList();
-        Devices = _devices.Select((d, i) => new DeviceEntry(Key(d), d.Name, d.Type.ToString(), d.Leds.Length, i)).ToList();
+        var list = _devices.Select((d, i) => new DeviceEntry(Key(d), d.Name, d.Type.ToString(), d.Leds.Length, i)).ToList();
+        LoadHueCatalog(s);
+        var hue = SelectedHueGroups(s);
+        for (int n = 0; n < hue.Count; n++)
+            list.Add(new DeviceEntry(hue[n].Key, "Hue · " + hue[n].Name, "Hue " + (hue[n].Type == "Entertainment" ? "entertainment area" : hue[n].Type.ToLowerInvariant()), hue[n].Lights.Count, HueIndex(n)));
+        Devices = list;
         _layoutDirty = true;
         _lastSent.Clear();
         DevicesChanged?.Invoke();
     }
 
     static string Key(Device d) => d.Name + "|" + d.Location;
+    static int HueIndex(int n) => -1000 - n; // Hue "devices" use negative indexes so they never clash with OpenRGB ones
+
+    void LoadHueCatalog(Settings s)
+    {
+        if (!s.HueEnabled || s.HueAppKey == "" || s.HueBridgeIp == "") { _hueCatalog = new(); return; }
+        try { _hueCatalog = HueOutput.LoadGroupsAsync(s.HueBridgeIp, s.HueAppKey).GetAwaiter().GetResult(); }
+        catch { /* bridge offline: keep the previous catalogue */ }
+    }
+
+    /// <summary>Selected rooms/zones/areas, plus the hand-picked individual lights as their own pseudo-group.</summary>
+    List<HueGroup> SelectedHueGroups(Settings s)
+    {
+        if (!s.HueEnabled || s.HueAppKey == "" || s.HueBridgeIp == "") return new();
+        var res = s.HueGroups.Select(id => _hueCatalog.FirstOrDefault(g => g.Id == id)).OfType<HueGroup>().ToList();
+        if (s.HueLights.Count > 0)
+        {
+            var names = _hueCatalog.SelectMany(g => g.LightNames).GroupBy(kv => kv.Key).ToDictionary(g => g.Key, g => g.First().Value);
+            res.Add(new HueGroup("lights", "Selected lights", "LightGroup", s.HueLights.ToList(), new(), names));
+        }
+        return res;
+    }
+
+    void PushHue(Rgb[] shown)
+    {
+        if (_hueStreamLeds.Length > 0)
+        {
+            Span<Rgb> c = stackalloc Rgb[_hueStreamLeds.Length];
+            for (int i = 0; i < c.Length; i++) c[i] = shown[_hueStreamLeds[i]];
+            _stream.Push(c);
+        }
+        if (_hueRestLeds.Length > 0)
+        {
+            var c = new Rgb[_hueRestLeds.Length];
+            for (int i = 0; i < c.Length; i++) c[i] = shown[_hueRestLeds[i]];
+            _hue.Push(c);
+        }
+    }
 
     void BuildLayout(Settings s)
     {
         _layoutDirty = false;
         _lampArrays.Clear();
-        // ordered: user order first, then any newly found devices
-        var enabled = _devices.Select((d, i) => (d, i))
-            .Where(x => !s.DisabledDevices.Contains(Key(x.d)) && x.d.Leds.Length > 0)
-            .OrderBy(x => { int o = s.DeviceOrder.IndexOf(Key(x.d)); return o < 0 ? 1000 + x.i : o; })
-            .ToList();
+        // One ordered chain of "units": OpenRGB devices and Hue groups, user order first, then newly found ones.
+        var hueGroups = SelectedHueGroups(s);
+        var used = new HashSet<string>(); // a Hue light in several ticked groups is driven once, by the first group
+        var units = new List<(string key, int idx, Device? dev, HueGroup? hue, List<string> lights, int fallback)>();
+        for (int i = 0; i < _devices.Length; i++)
+            if (_devices[i].Leds.Length > 0) units.Add((Key(_devices[i]), i, _devices[i], null, new(), 1000 + i));
+        for (int n = 0; n < hueGroups.Count; n++) units.Add((hueGroups[n].Key, HueIndex(n), null, hueGroups[n], new(), 2000 + n));
+        units = units.Where(u => !s.DisabledDevices.Contains(u.key))
+            .OrderBy(u => { int o = s.DeviceOrder.IndexOf(u.key); return o < 0 ? u.fallback : o; }).ToList();
+        foreach (var u in units.Where(u => u.hue != null))
+            foreach (var l in u.hue!.Lights) if (used.Add(l)) u.lights.Add(l);
+        units = units.Where(u => u.hue == null || u.lights.Count > 0).ToList();
 
-        var hueIds = s.HueEnabled && s.HueAppKey != "" && s.HueBridgeIp != "" ? s.HueLights : new List<string>();
-        int groups = enabled.Count + (hueIds.Count > 0 ? 1 : 0);
+        int groups = units.Count;
         var leds = new List<LedInfo>();
         var spans = new List<(int, int, int)>();
-        for (int order = 0; order < enabled.Count; order++)
+        var restLeds = new List<int>(); var restIds = new List<string>();
+        var streamLeds = new List<int>(); var streamIds = new List<string>(); string streamGroup = "";
+        for (int order = 0; order < units.Count; order++)
         {
-            var (d, idx) = enabled[order];
+            var u = units[order];
             int start = leds.Count;
-            var xy = LedPositions(d);
-            for (int l = 0; l < d.Leds.Length; l++)
+            if (u.dev is { } d)
             {
-                var (x, y, isMatrix) = xy[l];
-                leds.Add(new LedInfo(idx, order, groups, (order + x) / Math.Max(1, groups), x, y, isMatrix));
+                var xy = LedPositions(d);
+                for (int l = 0; l < d.Leds.Length; l++)
+                {
+                    var (x, y, isMatrix) = xy[l];
+                    leds.Add(new LedInfo(u.idx, order, groups, (order + x) / groups, x, y, isMatrix));
+                }
+                spans.Add((u.idx, start, d.Leds.Length));
+                if (_client is { Connected: true }) { try { TakeControl(d, u.idx); } catch { } }
+                continue;
             }
-            spans.Add((idx, start, d.Leds.Length));
-            if (_client is { Connected: true }) { try { TakeControl(d, idx); } catch { } }
+            // Hue group: real positions for entertainment areas (x: left→right, z: floor→ceiling), else spread evenly
+            var g = u.hue!;
+            bool stream = s.HueClientKey != "" && g.Type == "Entertainment" && streamGroup == "" && u.lights.Count == g.Lights.Count;
+            if (stream) streamGroup = g.Id;
+            for (int k = 0; k < u.lights.Count; k++)
+            {
+                string id = u.lights[k];
+                double x = u.lights.Count == 1 ? 0.5 : (double)k / (u.lights.Count - 1), y = 0.5;
+                if (g.Positions.TryGetValue(id, out var p)) { x = Math.Clamp((p.x + 1) / 2, 0, 1); y = Math.Clamp(1 - (p.z + 1) / 2, 0, 1); }
+                (stream ? streamLeds : restLeds).Add(leds.Count);
+                (stream ? streamIds : restIds).Add(id);
+                leds.Add(new LedInfo(u.idx, order, groups, (order + x) / groups, x, y, false));
+            }
         }
-        // Hue lights are treated as one more "device" at the end of the rig
-        _hueStart = leds.Count; _hueCount = hueIds.Count;
-        for (int h = 0; h < hueIds.Count; h++)
-        {
-            double x = hueIds.Count == 1 ? 0.5 : (double)h / (hueIds.Count - 1);
-            leds.Add(new LedInfo(-1, groups - 1, groups, (groups - 1 + x) / groups, x, 0.5, false));
-        }
-        if (hueIds.Count > 0) _hue.Configure(s.HueBridgeIp, s.HueAppKey, hueIds); else _hue.Configure("", "", Array.Empty<string>());
+        _hueRestLeds = restLeds.ToArray(); _hueStreamLeds = streamLeds.ToArray();
+        _hue.Configure(restIds.Count > 0 ? s.HueBridgeIp : "", s.HueAppKey, restIds);
+        _stream.Configure(s.HueBridgeIp, s.HueAppKey, s.HueClientKey, streamGroup, streamIds);
 
         // Nothing connected yet: render a demo rig in the preview only, so effects can be browsed before setup.
         if (leds.Count == 0) leds.AddRange(DemoRig());
@@ -341,7 +411,7 @@ public sealed class Engine : IDisposable
     {
         _stop = true;
         _thread.Join(1000);
-        _audio.Dispose(); _screen.Dispose(); _hue.Dispose();
+        _audio.Dispose(); _screen.Dispose(); _hue.Dispose(); _stream.Dispose();
         Disconnect();
     }
 }

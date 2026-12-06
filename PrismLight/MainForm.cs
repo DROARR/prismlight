@@ -26,8 +26,10 @@ sealed class MainForm : Form
     readonly CheckedListBox _devices = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
     // hue page
     readonly TextBox _hueIp = new() { Width = 160 };
-    readonly CheckedListBox _hueLights = new() { Height = 150, Width = 420, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
-    readonly CheckBox _hueOn = Check("Send PrismLight effects to the checked Hue lights");
+    readonly CheckedListBox _hueGroups = new() { Height = 220, Width = 520, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+    readonly Label _hueStatus = new() { AutoSize = true, MaximumSize = new Size(600, 0), ForeColor = Accent, Margin = new Padding(3, 8, 3, 3) };
+    readonly CheckedListBox _hueLights = new() { Height = 110, Width = 420, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+    readonly CheckBox _hueOn = Check("Send PrismLight effects to the ticked Hue rooms, areas and lights");
     readonly Label _hueMsg = new() { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Dim };
     // settings page
     readonly TextBox _orgbPath = new() { Width = 360 };
@@ -53,7 +55,7 @@ sealed class MainForm : Form
 
         _engine.DevicesChanged += () => { if (IsHandleCreated) BeginInvoke(RefreshDevices); };
         var t = new System.Windows.Forms.Timer { Interval = 33 };
-        t.Tick += (_, _) => { _preview.Invalidate(); _status.Text = _engine.Status; };
+        t.Tick += (_, _) => { _preview.Invalidate(); _status.Text = _engine.Status; _hueStatus.Text = _engine.HueStatus; };
         t.Start();
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         SyncFromSettings();
@@ -138,11 +140,11 @@ sealed class MainForm : Form
         page.Controls.Add(new Label
         {
             AutoSize = true, MaximumSize = new Size(640, 0), ForeColor = Dim,
-            Text = "Two ways to sync with Hue:\n" +
-                   "1) Keep using the Hue Sync app for your Hue lights, and pick the \"Screen Ambient (Hue Sync match)\" effect here — " +
-                   "your PC lights then follow the same screen colours as your Hue lights.\n" +
-                   "2) Let PrismLight drive the Hue lights too, so every effect (rainbow, music, fire…) runs on PC and room lights together. " +
-                   "Stop syncing in the Hue Sync app first — while it syncs it takes over those lights."
+            Text = "Tick rooms, zones or entertainment areas below. Each one becomes a device on the Devices tab, so you can " +
+                   "order them and effects travel through your house (PC → Game Room → Stair Case → …).\n" +
+                   "• Entertainment area: streamed ~25×/s like Hue Sync — smooth for any effect (one area at a time; stop Hue Sync first).\n" +
+                   "• Rooms and zones: share the bridge's ~10 updates/s — best with slow effects like Aurora, Lava Lamp or Ocean.\n" +
+                   "Prefer keeping Hue Sync? Untick everything and use the \"Screen Ambient (Hue Sync match)\" effect instead."
         });
         page.Controls.Add(Header("Hue Bridge"));
         var row = new FlowLayoutPanel { AutoSize = true };
@@ -161,15 +163,29 @@ sealed class MainForm : Form
             _s.HueBridgeIp = _hueIp.Text.Trim();
             try
             {
-                _s.HueAppKey = await HueOutput.PairAsync(_s.HueBridgeIp);
-                _changed(); _hueMsg.Text = "Paired! Choose which lights to include below.";
-                await LoadHueLights();
+                (_s.HueAppKey, _s.HueClientKey) = await HueOutput.PairAsync(_s.HueBridgeIp);
+                _changed();
+                _hueMsg.Text = _s.HueClientKey != "" ? "Paired, with Entertainment streaming enabled. Tick rooms and areas below."
+                                                     : "Paired (this bridge didn't provide a streaming key, so everything uses normal updates).";
+                await LoadHueGroups();
             }
             catch (Exception ex) { _hueMsg.Text = "Pairing failed: " + ex.Message + " — press the bridge button, then click Pair within 30 seconds."; }
         }));
         page.Controls.Add(row);
         page.Controls.Add(_hueMsg);
-        page.Controls.Add(Header("Lights (in left → right order)"));
+        if (_s.HueAppKey != "" && _s.HueClientKey == "")
+            _hueMsg.Text = "To stream entertainment areas smoothly, press the button on the bridge and click Pair again.";
+
+        page.Controls.Add(Header("Rooms, zones and entertainment areas"));
+        _hueGroups.BackColor = Panel2; _hueGroups.ForeColor = Fg;
+        _hueGroups.ItemCheck += (_, _) => BeginInvoke(() =>
+        {
+            if (_syncing) return;
+            _s.HueGroups = _hueGroups.CheckedItems.Cast<HueGroupItem>().Select(h => h.Group.Id).ToList(); _changed();
+        });
+        page.Controls.Add(_hueGroups);
+
+        page.Controls.Add(Header("Extra individual lights (optional)"));
         _hueLights.BackColor = Panel2; _hueLights.ForeColor = Fg;
         _hueLights.ItemCheck += (_, _) => BeginInvoke(() =>
         {
@@ -177,24 +193,28 @@ sealed class MainForm : Form
             _s.HueLights = _hueLights.CheckedItems.Cast<HueItem>().Select(h => h.Id).ToList(); _changed();
         });
         page.Controls.Add(_hueLights);
-        page.Controls.Add(Btn("Reload lights", async (_, _) => await LoadHueLights()));
+        page.Controls.Add(Btn("Reload from bridge", async (_, _) => await LoadHueGroups()));
         _hueOn.CheckedChanged += (_, _) => { if (!_syncing) { _s.HueEnabled = _hueOn.Checked; _changed(); } };
         page.Controls.Add(_hueOn);
-        if (_s.HueAppKey != "") _ = LoadHueLights();
+        page.Controls.Add(_hueStatus);
+        if (_s.HueAppKey != "") _ = LoadHueGroups();
         return page;
     }
 
-    async Task LoadHueLights()
+    async Task LoadHueGroups()
     {
         if (_s.HueAppKey == "" || _s.HueBridgeIp == "") return;
         try
         {
+            var groups = await HueOutput.LoadGroupsAsync(_s.HueBridgeIp, _s.HueAppKey);
             var lights = await HueOutput.ListLightsAsync(_s.HueBridgeIp, _s.HueAppKey);
             _syncing = true;
+            _hueGroups.Items.Clear();
+            foreach (var g in groups) _hueGroups.Items.Add(new HueGroupItem(g, _s.HueClientKey != ""), _s.HueGroups.Contains(g.Id));
             _hueLights.Items.Clear();
-            foreach (var (id, name) in lights) _hueLights.Items.Add(new HueItem(id, name), _s.HueLights.Contains(id));
+            foreach (var (id, name) in lights.OrderBy(l => l.Name)) _hueLights.Items.Add(new HueItem(id, name), _s.HueLights.Contains(id));
             _syncing = false;
-            if (lights.Count == 0) _hueMsg.Text = "No colour Hue lights found on that bridge.";
+            if (groups.Count == 0) _hueMsg.Text = "No rooms or zones with colour lights found on that bridge.";
         }
         catch (Exception ex) { _syncing = false; _hueMsg.Text = "Couldn't reach the bridge: " + ex.Message; }
     }
@@ -245,7 +265,9 @@ sealed class MainForm : Form
     void RefreshDevices()
     {
         _syncing = true;
-        var devs = _engine.Devices.OrderBy(d => { int o = _s.DeviceOrder.IndexOf(d.Key); return o < 0 ? 1000 + d.Index : o; }).ToList();
+        // unknown devices go to the end in the engine's own order (OpenRGB devices, then Hue groups)
+        var devs = _engine.Devices.Select((d, i) => (d, i))
+            .OrderBy(x => { int o = _s.DeviceOrder.IndexOf(x.d.Key); return o < 0 ? 1000 + x.i : o; }).Select(x => x.d).ToList();
         _devices.Items.Clear();
         foreach (var d in devs) _devices.Items.Add(new DeviceItem(d), !_s.DisabledDevices.Contains(d.Key));
         _syncing = false;
@@ -353,6 +375,11 @@ sealed class MainForm : Form
 
     sealed record DeviceItem(DeviceEntry Entry) { public override string ToString() => $"{Entry.Name}   ·  {Entry.Type}, {Entry.LedCount} LEDs"; }
     sealed record HueItem(string Id, string Name) { public override string ToString() => Name; }
+    sealed record HueGroupItem(HueGroup Group, bool CanStream)
+    {
+        public override string ToString() => $"{Group.Label}   ({Group.Lights.Count} lights" +
+            (Group.Type == "Entertainment" ? (CanStream ? ", streams smoothly)" : ", re-pair to stream)") : ")");
+    }
 }
 
 /// <summary>Live preview of every controlled device — handy for picking effects (and testing without hardware).</summary>
@@ -381,7 +408,7 @@ sealed class PreviewPanel : Panel
         foreach (var grp in groups)
         {
             int dev = grp.First().l.Device;
-            string name = dev == -1 ? "Philips Hue" : dev <= -100 ? Engine.DemoNames[-100 - dev] : names.GetValueOrDefault(dev, "Device");
+            string name = dev <= -100 && dev > -200 ? Engine.DemoNames[-100 - dev] : names.GetValueOrDefault(dev, "Device");
             TextRenderer.DrawText(g, name, _label, new Rectangle(8, (int)y, 200, (int)rowH), Color.FromArgb(160, 160, 175), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             labelW = 210;
             var items = grp.ToList();
