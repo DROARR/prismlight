@@ -55,6 +55,29 @@ public sealed class Engine : IDisposable
             || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights) || old.HueAppKey != s.HueAppKey)
             _layoutDirty = true;
         if (old.OpenRgbHost != s.OpenRgbHost || old.OpenRgbPort != s.OpenRgbPort) { Disconnect(); _nextConnect = DateTime.MinValue; }
+        if (old.ZoneSizes.Count != s.ZoneSizes.Count || old.ZoneSizes.Any(kv => !s.ZoneSizes.TryGetValue(kv.Key, out var v) || v != kv.Value))
+            _rescan = true; // ScanDevices applies the new sizes
+    }
+
+    /// <summary>Resizable zones (e.g. motherboard ARGB headers) for the size editor.</summary>
+    public IReadOnlyList<(string key, string device, string zone, int count, int max)> ResizableZones { get; private set; }
+        = Array.Empty<(string, string, string, int, int)>();
+
+    /// <summary>Applies remembered LED counts to headers/channels. Returns true if anything changed.</summary>
+    bool ApplyZoneSizes(Settings s)
+    {
+        bool changed = false;
+        foreach (var d in _devices)
+            foreach (var z in d.Zones)
+            {
+                if (z.LedsMax <= z.LedsMin) continue; // fixed-size zone
+                if (!s.ZoneSizes.TryGetValue(Key(d) + "|" + z.Name, out var want)) continue;
+                want = (int)Math.Clamp(want, z.LedsMin, z.LedsMax);
+                if (want == z.LedCount) continue;
+                _client!.ResizeZone(d.Index, (int)z.Index, want);
+                changed = true;
+            }
+        return changed;
     }
 
     public void Rescan() => _rescan = true;
@@ -152,6 +175,14 @@ public sealed class Engine : IDisposable
     {
         _rescan = false;
         _devices = _client is { Connected: true } ? _client.GetAllControllerData() : Array.Empty<Device>();
+        if (_client is { Connected: true } && ApplyZoneSizes(s))
+        {
+            Thread.Sleep(200);
+            _devices = _client.GetAllControllerData();
+            _rescan = false; // our own resize triggers a DeviceListUpdated; already handled
+        }
+        ResizableZones = _devices.SelectMany(d => d.Zones.Where(z => z.LedsMax > z.LedsMin)
+            .Select(z => (Key(d) + "|" + z.Name, d.Name, z.Name, (int)z.LedCount, (int)Math.Min(z.LedsMax, 300)))).ToList();
         Devices = _devices.Select((d, i) => new DeviceEntry(Key(d), d.Name, d.Type.ToString(), d.Leds.Length, i)).ToList();
         _layoutDirty = true;
         _lastSent.Clear();

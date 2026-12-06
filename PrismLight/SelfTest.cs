@@ -3,6 +3,48 @@ namespace PrismLight;
 /// <summary>`PrismLight.exe --selftest` renders every effect on the demo rig and reports problems to selftest.txt.</summary>
 static class SelfTest
 {
+    /// <summary>`PrismLight.exe --identify [ledsPerHeader]` sizes empty ARGB headers and lights every zone of
+    /// every device in its own solid colour for 60 s, writing the colour→zone key to identify.txt.</summary>
+    public static int Identify(int headerLeds)
+    {
+        var s = Settings.Load();
+        var key = new List<string>();
+        var palette = new (string name, OpenRGB.NET.Color c)[]
+        {
+            ("RED", new(255, 0, 0)), ("GREEN", new(0, 255, 0)), ("BLUE", new(0, 0, 255)), ("YELLOW", new(255, 200, 0)),
+            ("PURPLE", new(170, 0, 255)), ("CYAN", new(0, 255, 255)), ("WHITE", new(255, 255, 255)), ("ORANGE", new(255, 80, 0)),
+            ("PINK", new(255, 0, 120)),
+        };
+        try
+        {
+            using var c = new OpenRGB.NET.OpenRgbClient(s.OpenRgbHost, s.OpenRgbPort, "PrismLight (identify)", true, 3000);
+            var devs = c.GetAllControllerData();
+            foreach (var d in devs.Where(d => d.Type is OpenRGB.NET.DeviceType.Motherboard or OpenRGB.NET.DeviceType.Ledstrip))
+                foreach (var z in d.Zones.Where(z => z.LedCount == 0 && z.LedsMax > 0))
+                {
+                    c.ResizeZone(d.Index, (int)z.Index, (int)Math.Min(headerLeds, z.LedsMax));
+                    key.Add($"(sized '{d.Name}' / '{z.Name}' to {Math.Min(headerLeds, z.LedsMax)} LEDs for the test)");
+                }
+            Thread.Sleep(500);
+            devs = c.GetAllControllerData();
+            int p = 0;
+            foreach (var d in devs.Where(d => d.Type is OpenRGB.NET.DeviceType.Motherboard or OpenRGB.NET.DeviceType.Ledstrip))
+            {
+                c.SetCustomMode(d.Index);
+                foreach (var z in d.Zones.Where(z => z.LedCount > 0))
+                {
+                    var (name, col) = palette[p++ % palette.Length];
+                    c.UpdateZoneLeds(d.Index, (int)z.Index, Enumerable.Repeat(col, (int)z.LedCount).ToArray());
+                    key.Add($"{name,-7} = {d.Name} / {z.Name} ({z.LedCount} LEDs)");
+                }
+            }
+            File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "identify.txt"), key);
+            Thread.Sleep(60000);
+        }
+        catch (Exception ex) { key.Add("Failed: " + ex.Message); File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "identify.txt"), key); return 1; }
+        return 0;
+    }
+
     /// <summary>`PrismLight.exe --devices` lists what the OpenRGB server sees (read-only) into devices.txt.</summary>
     public static int ListDevices()
     {

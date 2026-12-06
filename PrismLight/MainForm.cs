@@ -114,6 +114,7 @@ sealed class MainForm : Form
         side.Controls.Add(Btn("▲ Move up", (_, _) => MoveDevice(-1)));
         side.Controls.Add(Btn("▼ Move down", (_, _) => MoveDevice(1)));
         side.Controls.Add(Btn("⟳ Rescan", (_, _) => _engine.Rescan()));
+        side.Controls.Add(Btn("LED counts…", (_, _) => EditZoneSizes()));
         var info = new Label
         {
             Dock = DockStyle.Top, Height = 44, ForeColor = Dim,
@@ -299,6 +300,43 @@ sealed class MainForm : Form
     static TrackBar Slider(int min, int max) => new() { Minimum = min, Maximum = max, TickStyle = TickStyle.None, Width = 420 };
     static CheckBox Check(string text) => new() { Text = text, AutoSize = true, Margin = new Padding(3, 12, 3, 3) };
     static Label Header(string t) => new() { Text = t, AutoSize = true, MaximumSize = new Size(560, 0), Font = new Font("Segoe UI Semibold", 10f), Margin = new Padding(3, 14, 3, 4) };
+    /// <summary>Lets the user say how many LEDs are on each ARGB header / strip channel (OpenRGB can't detect it).</summary>
+    void EditZoneSizes()
+    {
+        var zones = _engine.ResizableZones;
+        using var dlg = new Form
+        {
+            Text = "LED counts for headers and channels", BackColor = Bg, ForeColor = Fg, Font = Font,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
+        };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        flow.Controls.Add(new Label
+        {
+            AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = Dim,
+            Text = zones.Count == 0 ? "No resizable headers found (is OpenRGB connected?)."
+                : "Set how many LEDs are plugged into each header (0 = nothing plugged in). Too many is harmless; " +
+                  "too few leaves the end of the strip dark. Typical: one ARGB fan ≈ 8–12 LEDs, strips ≈ 15–60."
+        });
+        var inputs = new List<(string key, NumericUpDown box)>();
+        foreach (var (key, device, zone, count, max) in zones)
+        {
+            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+            row.Controls.Add(new Label { Text = $"{device} — {zone}", AutoSize = false, Width = 360, Height = 26, TextAlign = ContentAlignment.MiddleLeft });
+            var box = new NumericUpDown { Minimum = 0, Maximum = max, Value = Math.Min(count, max), Width = 70, BackColor = Panel2, ForeColor = Fg };
+            row.Controls.Add(box);
+            flow.Controls.Add(row);
+            inputs.Add((key, box));
+        }
+        var ok = Btn("Save", (_, _) => dlg.DialogResult = DialogResult.OK);
+        flow.Controls.Add(ok);
+        dlg.Controls.Add(flow);
+        dlg.AcceptButton = ok;
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        foreach (var (key, box) in inputs) _s.ZoneSizes[key] = (int)box.Value;
+        _changed();
+    }
+
     static Button Btn(string text, EventHandler onClick)
     {
         var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Panel2, ForeColor = Fg, Height = 30, Margin = new Padding(3) };

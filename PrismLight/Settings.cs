@@ -16,6 +16,9 @@ public sealed class Settings
     public List<string> DeviceOrder { get; set; } = new();
     /// <summary>Device keys the user has switched off (left untouched by PrismLight).</summary>
     public List<string> DisabledDevices { get; set; } = new();
+    /// <summary>LED counts for resizable zones (ARGB headers, strip channels), keyed "deviceKey|zoneName".
+    /// OpenRGB can't detect what's plugged into a header, so PrismLight re-applies these on every connect.</summary>
+    public Dictionary<string, int> ZoneSizes { get; set; } = new();
 
     // Philips Hue: when enabled, PrismLight drives the chosen Hue lights with the same effect.
     // (Leave off while the Hue Sync app is syncing — it owns those lights during a sync.)

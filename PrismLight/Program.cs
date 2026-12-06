@@ -10,6 +10,11 @@ static class Program
     {
         if (args.Contains("--selftest")) { Environment.Exit(SelfTest.Run()); return; }
         if (args.Contains("--devices")) { Environment.Exit(SelfTest.ListDevices()); return; }
+        if (args.Contains("--identify"))
+        {
+            int n = args.SkipWhile(a => a != "--identify").Skip(1).Select(a => int.TryParse(a, out var v) ? v : 0).FirstOrDefault();
+            Environment.Exit(SelfTest.Identify(n > 0 ? n : 30)); return;
+        }
         using var mutex = new Mutex(true, "PrismLight.SingleInstance", out bool first);
         if (!first) return; // already running in the tray
         ApplicationConfiguration.Initialize();
