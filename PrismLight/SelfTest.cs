@@ -3,6 +3,28 @@ namespace PrismLight;
 /// <summary>`PrismLight.exe --selftest` renders every effect on the demo rig and reports problems to selftest.txt.</summary>
 static class SelfTest
 {
+    /// <summary>`PrismLight.exe --devices` lists what the OpenRGB server sees (read-only) into devices.txt.</summary>
+    public static int ListDevices()
+    {
+        var s = Settings.Load();
+        var lines = new List<string>();
+        try
+        {
+            using var c = new OpenRGB.NET.OpenRgbClient(s.OpenRgbHost, s.OpenRgbPort, "PrismLight (device list)", true, 3000);
+            foreach (var d in c.GetAllControllerData())
+            {
+                lines.Add($"{d.Index}: {d.Name}  [{d.Type}]  vendor={d.Vendor}  leds={d.Leds.Length}  zones={d.Zones.Length}  mode={d.ActiveMode?.Name}  location={d.Location}");
+                foreach (var z in d.Zones) lines.Add($"      zone '{z.Name}' {z.LedCount} LEDs{(z.MatrixMap != null ? $" matrix {z.MatrixMap.Width}x{z.MatrixMap.Height}" : "")}");
+                var modes = d.Modes.Select(m => m.Name).ToList();
+                lines.Add($"      direct/custom mode available: {modes.Any(m => m is "Direct" or "Custom" or "Static")}  ({string.Join(", ", modes.Take(8))})");
+            }
+            if (lines.Count == 0) lines.Add("Connected, but OpenRGB reports no devices.");
+        }
+        catch (Exception ex) { lines.Add("Could not connect: " + ex.Message); }
+        File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "devices.txt"), lines);
+        return 0;
+    }
+
     public static int Run()
     {
         var leds = Engine.DemoRig().ToArray();
