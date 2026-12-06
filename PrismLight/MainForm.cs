@@ -131,12 +131,20 @@ sealed class MainForm : Form
         bar.Controls.Add(Btn("+ New section", (_, _) => NewSection()));
         bar.Controls.Add(Btn("Rename", (_, _) => RenameSection()));
         bar.Controls.Add(Btn("Delete", (_, _) => DeleteSection()));
+        bar.Controls.Add(Btn("Lights…", (_, _) => EditSectionLights()));
         _schedBtn = Btn("Schedule…", (_, _) => EditSchedule());
         bar.Controls.Add(_schedBtn);
         bar.Controls.Add(_schedStatus);
 
         page.Controls.Add(right); page.Controls.Add(_effects); page.Controls.Add(bar);
         return page;
+    }
+
+    /// <summary>Shows a section on the Effects tab (used by --section NAME --show).</summary>
+    public void SelectSection(int index)
+    {
+        _sec = Math.Clamp(index, 0, _s.Sections.Count);
+        RefreshSectionLists(); SyncFromSettings(); SelectTab(0);
     }
 
     void RefreshSectionLists()
@@ -183,6 +191,118 @@ sealed class MainForm : Form
     }
 
     /// <summary>Schedule editor for the selected (non-Main) section: on/off times and effect by date.</summary>
+    /// <summary>Moves a device / Hue group key into a section (0 = Main), out of every other section.</summary>
+    void AssignToSection(string key, int section)
+    {
+        foreach (var sec in _s.Sections) sec.Devices.Remove(key);
+        if (section > 0) _s.Sections[section - 1].Devices.Add(key);
+        _s.DisabledDevices.Remove(key);
+    }
+
+    /// <summary>Tick the PC parts and Hue rooms/zones/areas that belong to the selected section.</summary>
+    void EditSectionLights()
+    {
+        string secName = SectionName(_sec);
+        var pc = _engine.Devices.Where(d => !d.Key.StartsWith("hue:", StringComparison.Ordinal)).ToList();
+        var hue = _engine.HueCatalog.ToList();
+        bool hueReady = _s.HueAppKey != "" && _s.HueBridgeIp != "";
+
+        string Where(string key, bool hueGroup)
+        {
+            if (hueGroup && !_s.HueGroups.Contains(key[4..])) return "not used";
+            if (!hueGroup && _s.DisabledDevices.Contains(key)) return "not controlled";
+            return SectionName(_s.SectionOf(key));
+        }
+        bool InThis(string key, bool hueGroup) =>
+            (!hueGroup || _s.HueGroups.Contains(key[4..])) && !_s.DisabledDevices.Contains(key) && _s.SectionOf(key) == _sec;
+
+        using var dlg = new Form
+        {
+            Text = $"Lights in {secName}", BackColor = Bg, ForeColor = Fg, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(14)
+        };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        dlg.Controls.Add(flow);
+        flow.Controls.Add(new Label
+        {
+            AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Dim,
+            Text = _sec == 0
+                ? "Tick what the Main section controls. Unticked PC parts are left alone; unticked Hue rooms go back to the Hue app."
+                : $"Tick what belongs in \"{secName}\". Unticked PC parts go back to Main; unticked Hue rooms go back to the Hue app.\n" +
+                  "A Hue light that's in several ticked rooms/zones follows whichever comes first in the Devices order (⚠ marks these)."
+        });
+        CheckedListBox List(int h) => new() { Width = 560, Height = h, BackColor = Panel2, ForeColor = Fg, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+
+        flow.Controls.Add(Header("PC devices"));
+        var pcList = List(Math.Min(200, 22 * Math.Max(2, pc.Count) + 6));
+        foreach (var d in pc) pcList.Items.Add(new MemberItem(d.Key, d.Name, Where(d.Key, false)), InThis(d.Key, false));
+        flow.Controls.Add(pcList);
+
+        flow.Controls.Add(Header("Philips Hue rooms, zones and entertainment areas"));
+        var hueList = List(Math.Min(260, 22 * Math.Max(2, hue.Count) + 6));
+        if (!hueReady || hue.Count == 0)
+            flow.Controls.Add(new Label { AutoSize = true, ForeColor = Dim, Text = "Pair a Hue Bridge on the Philips Hue tab (and turn it on) to add Hue rooms here." });
+        // which used group currently owns each Hue light (first in the device order wins), to warn about overlaps
+        var owner = new Dictionary<string, HueGroup>();
+        foreach (var g in hue.Where(g => _s.HueGroups.Contains(g.Id))
+                             .OrderBy(g => { int o = _s.DeviceOrder.IndexOf(g.Key); return o < 0 ? int.MaxValue : o; }))
+            foreach (var l in g.Lights) owner.TryAdd(l, g);
+        foreach (var g in hue)
+        {
+            var others = g.Lights.Where(l => owner.TryGetValue(l, out var o) && o.Id != g.Id).Select(l => owner[l].Name).Distinct().ToList();
+            int shared = g.Lights.Count(l => owner.TryGetValue(l, out var o) && o.Id != g.Id);
+            string warn = shared == 0 ? "" : shared == g.Lights.Count
+                ? $"   ⚠ all its lights are already run by {string.Join(", ", others)}"
+                : $"   ⚠ {shared} of its lights are run by {string.Join(", ", others)}";
+            hueList.Items.Add(new MemberItem(g.Key, g.Label + $"  ({g.Lights.Count} lights)" + warn, Where(g.Key, true)), InThis(g.Key, true));
+        }
+        flow.Controls.Add(hueList);
+
+        var ok = Btn("Save", (_, _) => dlg.DialogResult = DialogResult.OK);
+        flow.Controls.Add(ok);
+        dlg.AcceptButton = ok;
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        for (int i = 0; i < pcList.Items.Count; i++)
+        {
+            var it = (MemberItem)pcList.Items[i];
+            bool want = pcList.GetItemChecked(i), was = InThis(it.Key, false);
+            if (want && !was) AssignToSection(it.Key, _sec);
+            else if (!want && was)
+            {
+                if (_sec == 0) { if (!_s.DisabledDevices.Contains(it.Key)) _s.DisabledDevices.Add(it.Key); } // Main: stop controlling it
+                else AssignToSection(it.Key, 0);                                                              // others: back to Main
+            }
+        }
+        bool anyHue = false;
+        for (int i = 0; i < hueList.Items.Count; i++)
+        {
+            var it = (MemberItem)hueList.Items[i];
+            string id = it.Key[4..];
+            bool want = hueList.GetItemChecked(i), was = InThis(it.Key, true);
+            if (want && !was)
+            {
+                if (!_s.HueGroups.Contains(id)) _s.HueGroups.Add(id);
+                AssignToSection(it.Key, _sec);
+                anyHue = true;
+            }
+            else if (!want && was)
+            {
+                _s.HueGroups.Remove(id);                                  // release it back to the Hue app
+                foreach (var sec in _s.Sections) sec.Devices.Remove(it.Key);
+            }
+        }
+        if (anyHue) _s.HueEnabled = true;
+        _changed(); RefreshDevices(); SyncFromSettings();
+        _ = LoadHueGroups(); // refresh the Philips Hue tab's ticks
+    }
+
+    sealed record MemberItem(string Key, string Name, string Where)
+    {
+        public override string ToString() => $"{Name}     ·  now: {Where}";
+    }
+
     void EditSchedule()
     {
         if (_sec == 0) return;
@@ -383,7 +503,10 @@ sealed class MainForm : Form
         _hueGroups.ItemCheck += (_, _) => BeginInvoke(() =>
         {
             if (_syncing) return;
-            _s.HueGroups = _hueGroups.CheckedItems.Cast<HueGroupItem>().Select(h => h.Group.Id).ToList(); _changed();
+            var now = _hueGroups.CheckedItems.Cast<HueGroupItem>().Select(h => h.Group.Id).ToList();
+            foreach (var added in now.Except(_s.HueGroups)) AssignToSection("hue:" + added, _sec); // joins the section being viewed
+            foreach (var removed in _s.HueGroups.Except(now)) foreach (var sec in _s.Sections) sec.Devices.Remove("hue:" + removed);
+            _s.HueGroups = now; _changed(); RefreshDevices();
         });
         page.Controls.Add(_hueGroups);
 

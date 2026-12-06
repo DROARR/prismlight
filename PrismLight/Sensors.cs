@@ -236,7 +236,13 @@ public sealed class ScreenSampler : IDisposable
         float max = Math.Max(c.R, Math.Max(c.G, c.B));
         if (max < 0.01f) return Rgb.Black;
         // colour boost: screen averages look washed out on LEDs
-        float avg = (c.R + c.G + c.B) / 3, k = 1f + 1.4f * cfg.ColourBoost / 100f;
+        // …but only boost colours that are really there: near-grey screens (desktop, documents) stay white
+        // instead of a tiny tint being pumped up into pink or blue
+        float min = Math.Min(c.R, Math.Min(c.G, c.B));
+        float sat = (max - min) / max;
+        float need = Math.Clamp((sat - 0.05f) / 0.17f, 0, 1); need = need * need * (3 - 2 * need);
+        float avg = (c.R + c.G + c.B) / 3, k = 1f + 1.4f * cfg.ColourBoost / 100f * need;
+        if (need == 0) c = new Rgb(avg, avg, avg); // pure neutral
         var s = new Rgb(Math.Clamp(avg + (c.R - avg) * k, 0, 1), Math.Clamp(avg + (c.G - avg) * k, 0, 1), Math.Clamp(avg + (c.B - avg) * k, 0, 1));
         float smax = Math.Max(s.R, Math.Max(s.G, s.B));
         if (smax < 0.001f) return Rgb.Black;

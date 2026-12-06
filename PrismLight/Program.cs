@@ -67,6 +67,7 @@ sealed class TrayApp : ApplicationContext
 
     public TrayApp(bool minimized)
     {
+        try { Startup.MigrateRunKey(); } catch { }
         // keep named Screen Sync levels in step with the current preset definitions
         if (ScreenSync.Levels.Contains(_s.ScreenSync.Intensity)) _s.ScreenSync.ApplyPreset(_s.ScreenSync.Intensity);
         _engine = new Engine(_s);
@@ -102,7 +103,11 @@ sealed class TrayApp : ApplicationContext
         if (Arg("--repeat") is { } rp) look.RepeatPerDevice = rp is "on" or "true" or "1";
         if (Arg("--color1") is { } c1 && int.TryParse(c1.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v1)) look.Color1 = unchecked((int)0xFF000000) | v1;
         if (Arg("--color2") is { } c2 && int.TryParse(c2.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v2)) look.Color2 = unchecked((int)0xFF000000) | v2;
-        if (a.Contains("--show")) ShowForm();
+        if (a.Contains("--show"))
+        {
+            ShowForm();
+            if (look is Section shown) _form?.SelectSection(_s.Sections.IndexOf(shown) + 1);
+        }
         Changed();
         _form?.SyncFromSettings();
     }
@@ -176,18 +181,61 @@ sealed class TrayApp : ApplicationContext
     }
 }
 
+/// <summary>"Start with Windows" via a per-user sign-in task (more reliable than the Run key, and it waits 30 s so
+/// OpenRGB is up first). No admin rights needed. The old Run-key entry is removed when found.</summary>
 static class Startup
 {
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string TaskName = "PrismLight";
+
     public static bool Enabled
     {
-        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("PrismLight") != null; }
+        get => Schtasks($"/Query /TN \"{TaskName}\"") == 0;
         set
         {
-            using var k = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (value) k.SetValue("PrismLight", $"\"{Environment.ProcessPath}\" --minimized");
-            else k.DeleteValue("PrismLight", false);
+            RemoveRunKey();
+            if (!value) { Schtasks($"/Delete /TN \"{TaskName}\" /F"); return; }
+            string user = Environment.UserDomainName + "\\" + Environment.UserName;
+            string exe = Environment.ProcessPath!;
+            string xml = $"""
+                <?xml version="1.0" encoding="UTF-16"?>
+                <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+                  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{Esc(user)}</UserId><Delay>PT30S</Delay></LogonTrigger></Triggers>
+                  <Principals><Principal id="Author"><UserId>{Esc(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+                  <Settings>
+                    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled>
+                  </Settings>
+                  <Actions Context="Author"><Exec><Command>{Esc(exe)}</Command><Arguments>--minimized</Arguments><WorkingDirectory>{Esc(Path.GetDirectoryName(exe)!)}</WorkingDirectory></Exec></Actions>
+                </Task>
+                """;
+            string file = Path.Combine(Path.GetTempPath(), "prismlight-task.xml");
+            File.WriteAllText(file, xml, System.Text.Encoding.Unicode);
+            try { Schtasks($"/Create /TN \"{TaskName}\" /XML \"{file}\" /F"); } finally { try { File.Delete(file); } catch { } }
         }
+    }
+
+    /// <summary>Moves users of older versions from the Run key to the sign-in task.</summary>
+    public static void MigrateRunKey()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey);
+        if (k?.GetValue("PrismLight") != null) Enabled = true;
+    }
+
+    static void RemoveRunKey()
+    {
+        using var k = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+        k?.DeleteValue("PrismLight", false);
+    }
+
+    static string Esc(string s) => System.Security.SecurityElement.Escape(s)!;
+
+    static int Schtasks(string args)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe", args) { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        using var p = System.Diagnostics.Process.Start(psi)!;
+        p.WaitForExit(10000);
+        return p.ExitCode;
     }
 }
 
