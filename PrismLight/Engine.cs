@@ -154,7 +154,7 @@ public sealed class Engine : IDisposable
                 if (audio) _audio.Start(); else if (_audio.Running) _audio.Stop();
                 var audioSnap = audio ? _audio.Snapshot() : AudioSnapshot.Silent;
                 double cpuVal = cpu ? _cpu.Read() : 0;
-                var screenCols = screen ? _screen.Sample() : Array.Empty<Rgb>();
+                var screenCols = screen ? _screen.Sample(s.ScreenSync) : Array.Empty<Rgb>();
 
                 var shown = new Rgb[_previewLeds.Length];
                 for (int r = 0; r < _runs.Count; r++)

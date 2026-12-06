@@ -67,6 +67,8 @@ sealed class TrayApp : ApplicationContext
 
     public TrayApp(bool minimized)
     {
+        // keep named Screen Sync levels in step with the current preset definitions
+        if (ScreenSync.Levels.Contains(_s.ScreenSync.Intensity)) _s.ScreenSync.ApplyPreset(_s.ScreenSync.Intensity);
         _engine = new Engine(_s);
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); _s.Save(); };
         _tray = new NotifyIcon { Icon = AppIcon.Create(), Text = "PrismLight", Visible = true, ContextMenuStrip = new ContextMenuStrip() };

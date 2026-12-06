@@ -93,10 +93,11 @@ sealed class MainForm : Form
         _effects.SelectedIndexChanged += (_, _) =>
         {
             if (_syncing || _effects.SelectedItems.Count == 0) return;
-            L.Effect = _effects.SelectedItems[0].Text; _changed();
+            L.Effect = _effects.SelectedItems[0].Text; _changed(); SyncScreenPanel();
         };
 
         var right = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(20, 0, 0, 0), AutoScroll = true };
+        right.Controls.Add(BuildScreenPanel());
         right.Controls.Add(Header("Speed")); right.Controls.Add(_speed);
         right.Controls.Add(Header("Brightness")); right.Controls.Add(_bright);
         right.Controls.Add(Header("Colours (used by Static, Gradient, Breathing, Comet, Color Wave, Lava Lamp, Starfield…)"));
@@ -448,6 +449,66 @@ sealed class MainForm : Form
 
     // ───────── sync / helpers ─────────
 
+    // ───────── Screen Sync panel (shown when the section runs Screen Ambient) ─────────
+    readonly FlowLayoutPanel _screenPanel = new() { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, 10) };
+    readonly List<Button> _levelBtns = new();
+    readonly TrackBar _resp = Slider(0, 100), _boost = Slider(0, 100), _dyn = Slider(0, 100), _flash = Slider(0, 100);
+    readonly ComboBox _display = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260, FlatStyle = FlatStyle.Flat };
+
+    Control BuildScreenPanel()
+    {
+        var ss = _s.ScreenSync;
+        _screenPanel.Controls.Add(Header("Screen Sync intensity"));
+        var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        foreach (var level in ScreenSync.Levels)
+        {
+            var b = Btn(level, (_, _) => { _s.ScreenSync.ApplyPreset(level); SyncFromSettings(); _changed(); });
+            b.AutoSize = true; b.MinimumSize = new Size(90, 0);
+            _levelBtns.Add(b); row.Controls.Add(b);
+        }
+        _screenPanel.Controls.Add(row);
+        _screenPanel.Controls.Add(new Label { AutoSize = true, ForeColor = Dim, MaximumSize = new Size(470, 0),
+            Text = "Subtle = slow, soft glow. Intense = instant, vivid, dark scenes go dark and bright moments flash. Fine-tune below." });
+        void Fine(string label, TrackBar bar, Action<int> set)
+        {
+            bar.Width = 300;
+            _screenPanel.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(3, 8, 3, 0) });
+            _screenPanel.Controls.Add(bar);
+            bar.ValueChanged += (_, _) => { if (_syncing) return; set(bar.Value); _s.ScreenSync.Intensity = "Custom"; SyncLevelButtons(); _changed(); };
+        }
+        Fine("Responsiveness (slow fades ↔ follows every frame)", _resp, v => _s.ScreenSync.Responsiveness = v);
+        Fine("Colour boost (true colours ↔ vivid)", _boost, v => _s.ScreenSync.ColourBoost = v);
+        Fine("Brightness dynamics (steady glow ↔ dark stays dark, bright blazes)", _dyn, v => _s.ScreenSync.Dynamics = v);
+        Fine("Flash on bright moments (off ↔ big flashes)", _flash, v => _s.ScreenSync.Flash = v);
+        _screenPanel.Controls.Add(new Label { Text = "Display to follow", AutoSize = true, Margin = new Padding(3, 8, 3, 0) });
+        _display.BackColor = Panel2; _display.ForeColor = Fg;
+        _display.SelectedIndexChanged += (_, _) => { if (_syncing) return; _s.ScreenSync.Display = _display.SelectedIndex - 1; _changed(); };
+        _screenPanel.Controls.Add(_display);
+        return _screenPanel;
+    }
+
+    void SyncLevelButtons()
+    {
+        foreach (var b in _levelBtns)
+        {
+            bool on = b.Text == _s.ScreenSync.Intensity;
+            b.BackColor = on ? Accent : Panel2; b.ForeColor = on ? Color.Black : Fg;
+        }
+    }
+
+    void SyncScreenPanel()
+    {
+        bool was = _syncing; _syncing = true;
+        var ss = _s.ScreenSync;
+        _screenPanel.Visible = L.Effect.StartsWith("Screen Ambient", StringComparison.Ordinal);
+        _resp.Value = Math.Clamp(ss.Responsiveness, 0, 100); _boost.Value = Math.Clamp(ss.ColourBoost, 0, 100);
+        _dyn.Value = Math.Clamp(ss.Dynamics, 0, 100); _flash.Value = Math.Clamp(ss.Flash, 0, 100);
+        _display.Items.Clear(); _display.Items.Add("Primary display"); _display.Items.AddRange(ScreenSampler.DisplayNames());
+        _display.SelectedIndex = Math.Clamp(ss.Display + 1, 0, _display.Items.Count - 1);
+        SyncLevelButtons();
+        _syncing = was;
+    }
+
     public void SyncFromSettings()
     {
         if (InvokeRequired) { BeginInvoke(SyncFromSettings); return; }
@@ -459,6 +520,7 @@ sealed class MainForm : Form
         _c1.ForeColor = Contrast(_c1.BackColor); _c2.ForeColor = Contrast(_c2.BackColor);
         _reverse.Checked = L.ReverseDirection;
         _repeat.Checked = L.RepeatPerDevice;
+        SyncScreenPanel();
         _hueIp.Text = _s.HueBridgeIp; _hueOn.Checked = _s.HueEnabled;
         _orgbPath.Text = _s.OpenRgbExePath; _fps.Value = Math.Clamp(_s.Fps, 5, 60);
         _syncing = false;

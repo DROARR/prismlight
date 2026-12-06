@@ -16,7 +16,7 @@ PrismLight doesn't talk to hardware directly. It uses [OpenRGB](https://openrgb.
 - **Flowing:** Rainbow Wave, Color Wave, Comet, Dual Comet, Scanner, Meteor Rain, Marquee, Color Wipe, Ripple, Rainbow Spin, Bouncing Balls
 - **Ambient:** Aurora, Ocean, Fire (burns upward on keyboards), Candle, Lava Lamp, Plasma, Starfield, Digital Rain, Heartbeat, Synthwave, Sunset, Sparkle, Holiday Lights, Dissolve, Thunderstorm
 - **Party:** Party, Police, Fireworks, Cyber Glitch
-- **Reactive:** Screen Ambient (follows your monitor's colours, like Hue Sync), Music Spectrum (a bar graph on keyboards), Bass Pulse, VU Meter, Beat Flash, CPU Load Meter
+- **Reactive:** Screen Ambient (follows your monitor's colours, like Hue Sync) with Hue Sync-style intensity levels (Subtle, Moderate, High, Intense) plus sliders for responsiveness, colour boost, brightness dynamics and flash, and a choice of display, Music Spectrum (a bar graph on keyboards), Bass Pulse, VU Meter, Beat Flash, CPU Load Meter
 - **Basic:** Static, Gradient, Breathing, Color Shift, Pulse, Spectrum Cycle, Strobe, Off
 
 By default one effect **flows across the chain** of devices in the order you choose. Turn on **Repeat on each device** (on the Effects tab, in the tray menu, or with `--repeat on`) and every PC part and Hue room runs the whole effect on its own instead.

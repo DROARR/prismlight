@@ -50,6 +50,8 @@ public sealed class Settings : ILook
     /// <summary>LED counts for resizable zones (ARGB headers, strip channels), keyed "deviceKey|zoneName".
     /// OpenRGB can't detect what's plugged into a header, so PrismLight re-applies these on every connect.</summary>
     public Dictionary<string, int> ZoneSizes { get; set; } = new();
+    /// <summary>Screen Ambient intensity, colour and display settings (like Hue Sync).</summary>
+    public ScreenSync ScreenSync { get; set; } = new();
     /// <summary>Extra sections, each run separately. Devices not in any of them belong to the Main section.</summary>
     public List<Section> Sections { get; set; } = new();
     /// <summary>Location for sunset/sunrise schedules (picked from a built-in city list or typed; never sent anywhere).</summary>

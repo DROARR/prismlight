@@ -127,23 +127,59 @@ public sealed class CpuMonitor
     }
 }
 
-/// <summary>Samples the screen at low resolution (left→right strips) so PC lights can follow what's on screen —
-/// the same idea Philips Hue Sync uses, so the two stay visually matched.</summary>
+/// <summary>Screen Ambient tuning, modelled on Hue Sync's intensity levels.</summary>
+public sealed class ScreenSync
+{
+    /// <summary>Subtle, Moderate, High, Intense — or Custom once a slider is moved.</summary>
+    public string Intensity { get; set; } = "Moderate";
+    public int Responsiveness { get; set; } = 45; // 0 = slow, smooth fades … 100 = follows every frame
+    public int ColourBoost { get; set; } = 50;    // 0 = true screen colours … 100 = vivid
+    public int Dynamics { get; set; } = 40;       // 0 = steady brightness … 100 = dark scenes go dark, bright scenes blaze
+    public int Flash { get; set; } = 0;           // 0 = none … 100 = big flashes on sudden bright moments (explosions, lightning)
+    public int Display { get; set; } = -1;        // -1 = primary display, otherwise index into the display list
+
+    public static readonly string[] Levels = { "Subtle", "Moderate", "High", "Intense" };
+    public void ApplyPreset(string level)
+    {
+        (Responsiveness, ColourBoost, Dynamics, Flash) = level switch
+        {
+            "Subtle" => (0, 20, 5, 0),
+            "High" => (72, 75, 70, 30),
+            "Intense" => (95, 100, 95, 70),
+            _ => (45, 50, 40, 0),
+        };
+        Intensity = level;
+    }
+}
+
+/// <summary>Samples the screen at low resolution (left→right strips) so lights can follow what's on screen —
+/// the same idea Philips Hue Sync uses, with the same kind of intensity controls.</summary>
 public sealed class ScreenSampler : IDisposable
 {
     public const int Columns = 12;
     readonly Bitmap _small = new(Columns * 4, 9);
-    readonly Rgb[] _cols = new Rgb[Columns], _smooth = new Rgb[Columns];
+    readonly Rgb[] _raw = new Rgb[Columns], _smooth = new Rgb[Columns], _out = new Rgb[Columns];
     DateTime _last = DateTime.MinValue;
+    double _slowLum, _flash;
 
-    public Rgb[] Sample()
+    public static string[] DisplayNames() => Screen.AllScreens
+        .Select((s, i) => $"{i + 1}: {s.Bounds.Width}×{s.Bounds.Height}{(s.Primary ? " (primary)" : "")}").ToArray();
+
+    public Rgb[] Sample(ScreenSync cfg)
     {
-        if ((DateTime.UtcNow - _last).TotalMilliseconds < 60) return _smooth; // ~16 Hz is plenty
-        _last = DateTime.UtcNow;
+        double resp = cfg.Responsiveness / 100.0;
+        double intervalMs = 120 - 87 * resp; // ~8 Hz when subtle … ~30 Hz when intense
+        var now = DateTime.UtcNow;
+        double dt = (now - _last).TotalSeconds;
+        if (dt * 1000 < intervalMs) return _out;
+        _last = now;
+        dt = Math.Min(dt, 0.5);
         try
         {
-            var b = Screen.PrimaryScreen!.Bounds;
-            using var full = new Bitmap(b.Width / 8, b.Height / 8);
+            var screens = Screen.AllScreens;
+            var scr = cfg.Display >= 0 && cfg.Display < screens.Length ? screens[cfg.Display] : Screen.PrimaryScreen!;
+            var b = scr.Bounds;
+            using var full = new Bitmap(Math.Max(16, b.Width / 8), Math.Max(9, b.Height / 8));
             using (var g = Graphics.FromImage(full))
             {
                 var hdcDst = g.GetHdc();
@@ -158,28 +194,58 @@ public sealed class ScreenSampler : IDisposable
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
                 g.DrawImage(full, 0, 0, _small.Width, _small.Height);
             }
+            double lumSum = 0;
             for (int c = 0; c < Columns; c++)
             {
                 double r = 0, gg = 0, bb = 0; int n = 0;
                 for (int x = c * 4; x < c * 4 + 4; x++)
                     for (int y = 0; y < _small.Height; y++) { var p = _small.GetPixel(x, y); r += p.R; gg += p.G; bb += p.B; n++; }
-                var col = new Rgb((float)(r / n / 255), (float)(gg / n / 255), (float)(bb / n / 255));
-                _cols[c] = Saturate(col);
-                _smooth[c] = Rgb.Lerp(_smooth[c], _cols[c], 0.45f);
+                _raw[c] = new Rgb((float)(r / n / 255), (float)(gg / n / 255), (float)(bb / n / 255));
+                lumSum += Math.Max(_raw[c].R, Math.Max(_raw[c].G, _raw[c].B));
+            }
+
+            // responsiveness: time-based smoothing, from ~2.5 s fades (0) to near-instant (100)
+            double tau = 2.5 * Math.Pow(0.012, resp);
+            float alpha = (float)(1 - Math.Exp(-dt / tau));
+            for (int c = 0; c < Columns; c++) _smooth[c] = Rgb.Lerp(_smooth[c], _raw[c], alpha);
+            // calm end: lights drift together toward the overall screen colour instead of each doing its own thing
+            float together = (float)(0.6 * Math.Pow(1 - resp, 2));
+            Rgb avgCol = Rgb.Black;
+            for (int c = 0; c < Columns; c++) avgCol = avgCol + _smooth[c] * (1f / Columns);
+
+            // flash: a sudden jump in overall brightness (explosion, lightning, scene cut to bright) kicks the lights
+            double lum = lumSum / Columns;
+            if (cfg.Flash > 0 && lum - _slowLum > 0.12) _flash = Math.Max(_flash, Math.Min(1, (lum - _slowLum) * 4));
+            _slowLum += (lum - _slowLum) * (1 - Math.Exp(-dt / 0.6));
+            _flash *= Math.Exp(-dt / 0.25);
+
+            for (int c = 0; c < Columns; c++)
+            {
+                var col = Shape(Rgb.Lerp(_smooth[c], avgCol, together), cfg);
+                if (_flash > 0.01) col = Rgb.Lerp(col, Rgb.Lerp(col * 1.6f, new Rgb(1, 1, 1), 0.35f), (float)(_flash * cfg.Flash / 100.0));
+                _out[c] = new Rgb(Math.Clamp(col.R, 0, 1), Math.Clamp(col.G, 0, 1), Math.Clamp(col.B, 0, 1));
             }
         }
         catch { /* e.g. secure desktop / lock screen */ }
-        return _smooth;
+        return _out;
     }
 
-    // screen averages look washed out on LEDs, so boost saturation a bit
-    static Rgb Saturate(Rgb c)
+    /// <summary>Colour boost and brightness dynamics.</summary>
+    static Rgb Shape(Rgb c, ScreenSync cfg)
     {
-        float max = Math.Max(c.R, Math.Max(c.G, c.B)), min = Math.Min(c.R, Math.Min(c.G, c.B));
-        if (max < 0.02f) return Rgb.Black;
-        float avg = (c.R + c.G + c.B) / 3, k = 1.6f;
+        float max = Math.Max(c.R, Math.Max(c.G, c.B));
+        if (max < 0.01f) return Rgb.Black;
+        // colour boost: screen averages look washed out on LEDs
+        float avg = (c.R + c.G + c.B) / 3, k = 1f + 1.4f * cfg.ColourBoost / 100f;
         var s = new Rgb(Math.Clamp(avg + (c.R - avg) * k, 0, 1), Math.Clamp(avg + (c.G - avg) * k, 0, 1), Math.Clamp(avg + (c.B - avg) * k, 0, 1));
-        return s * (1 / Math.Max(0.35f, Math.Max(s.R, Math.Max(s.G, s.B))) * Math.Min(1f, max * 1.2f));
+        float smax = Math.Max(s.R, Math.Max(s.G, s.B));
+        if (smax < 0.001f) return Rgb.Black;
+        // dynamics: how strongly brightness follows the scene (low = steady glow, high = dark stays dark, bright blazes)
+        double d = cfg.Dynamics / 100.0;
+        double floor = 0.55 * (1 - d), gamma = 0.5 + 0.9 * d;
+        double level = Math.Min(1, max * 1.4);
+        double target = floor + (1 - floor) * Math.Pow(level, gamma);
+        return s * (float)(target / smax);
     }
 
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hWnd);
