@@ -1,6 +1,6 @@
 # PrismLight
 
-PrismLight is a lightweight Windows tray app that runs one lighting effect across every RGB device in your PC: motherboard, GPU, AIO, RAM, fans, keyboard and mouse. It can also drive **Philips Hue** lights as part of the same effect.
+PrismLight is a lightweight Windows tray app that runs one lighting effect across every RGB device in your PC: motherboard, GPU, AIO, RAM, fans, keyboard and mouse. It can also bring in your **Philips Hue** rooms, zones and entertainment areas, streaming them like Hue Sync, so one effect can run through the whole house.
 
 ```
 PrismLight (effects, tray, Hue)  ──SDK──►  OpenRGB server (hardware drivers)  ──►  motherboard, GPU, AIO, RAM, keyboard, mouse, fans
@@ -45,8 +45,24 @@ Effect names can be shortened, for example `--effect rain` for Rainbow Wave. Oth
 
 ## Philips Hue
 
-1. **Keep using the Hue Sync app** for your room lights and pick **Screen Ambient** in PrismLight. Both follow the screen, so the PC and the room match.
-2. **Or let PrismLight drive the Hue lights.** On the Philips Hue tab, click *Find bridge*, press the button on the bridge, then click *Pair*. Tick the lights you want and enable "Send PrismLight effects…". The Hue lights then act as one more device at the end of the chain. Stop syncing in the Hue Sync app first, because it takes control of the lights during a sync. Hue updates are capped at about 9 per second, the bridge's limit.
+**Option 1: keep the Hue Sync app** for your room lights and pick **Screen Ambient** in PrismLight. Both follow the screen, so the PC and the room match.
+
+**Option 2: let PrismLight drive your Hue lights** with the same effects as the PC.
+
+1. On the Philips Hue tab, click *Find bridge*, then click *Pair* and press the round button on the bridge. PrismLight keeps trying for 60 seconds, so the order doesn't matter.
+2. Tick the **rooms, zones and entertainment areas** you want, and enable "Send PrismLight effects…".
+3. Each ticked group becomes a device on the **Devices** tab. Order them there, and flowing effects travel from the PC through the house, for example PC → Game Room → Stair Case → Living room.
+
+How the groups are updated:
+
+| Group | Update method | Best for |
+|---|---|---|
+| Entertainment area | Streamed about 25 times a second, like Hue Sync. Lights are placed by their stored positions, so Screen Ambient knows left from right. | Any effect |
+| Room or zone | Shares the bridge's limit of about 10 updates per second | Slow effects such as Aurora, Lava Lamp or Ocean |
+
+- **One entertainment area streams at a time,** and not while Hue Sync is syncing.
+- **For more smooth rooms,** create more entertainment areas in the Hue app (up to 10 lights each) and switch between them.
+- **Shared lights:** a light that's in several ticked groups is only controlled once, by the first group in the order.
 
 ## Tested with
 
