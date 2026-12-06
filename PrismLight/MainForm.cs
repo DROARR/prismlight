@@ -163,7 +163,17 @@ sealed class MainForm : Form
             _s.HueBridgeIp = _hueIp.Text.Trim();
             try
             {
-                (_s.HueAppKey, _s.HueClientKey) = await HueOutput.PairAsync(_s.HueBridgeIp);
+                // keep trying for 60 s so the bridge button can be pressed before or after clicking Pair
+                (string, string)? keys = null;
+                Exception? last = null;
+                for (int i = 60; i > 0 && keys == null; i -= 2)
+                {
+                    _hueMsg.Text = $"Press the round button on your Hue Bridge now… ({i} s)";
+                    try { keys = await HueOutput.PairAsync(_s.HueBridgeIp); }
+                    catch (Exception ex) { last = ex; await Task.Delay(2000); }
+                }
+                if (keys == null) throw last ?? new TimeoutException("timed out");
+                (_s.HueAppKey, _s.HueClientKey) = keys.Value;
                 _changed();
                 _hueMsg.Text = _s.HueClientKey != "" ? "Paired, with Entertainment streaming enabled. Tick rooms and areas below."
                                                      : "Paired (this bridge didn't provide a streaming key, so everything uses normal updates).";
