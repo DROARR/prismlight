@@ -202,6 +202,7 @@ sealed class SparkleEffect : Effect
 sealed class HolidayEffect : Effect
 {
     public override string Name => "Holiday Lights";
+    public override string Category => "Holidays";
     static readonly Rgb[] Bulbs = { new(1f, 0.02f, 0.02f), new(0.05f, 1f, 0.1f), new(1f, 0.6f, 0.05f), new(0.1f, 0.25f, 1f), new(1f, 0.85f, 0.6f) };
     public override void Render(Frame f, LedInfo[] l, Rgb[] o)
     {

@@ -16,11 +16,21 @@ public sealed class Engine : IDisposable
 
     OpenRgbClient? _client;
     Device[] _devices = Array.Empty<Device>();
-    Effect _effect;
-    string _effectName;
-    LedInfo[] _leds = Array.Empty<LedInfo>();
     LedInfo[] _previewLeds = Array.Empty<LedInfo>(); // real chain layout, for the preview rows
-    Rgb[] _frame = Array.Empty<Rgb>();
+
+    /// <summary>One independently running effect per section (Main + extras), drawing onto its own LEDs.</summary>
+    sealed class SectionRun
+    {
+        public string EffectName = "";
+        public Effect Effect = new OffEffect();
+        public double Phase;
+        public int[] Map = Array.Empty<int>();          // section LED → global LED index
+        public LedInfo[] Leds = Array.Empty<LedInfo>(); // positions re-spread across just this section
+        public Rgb[] Out = Array.Empty<Rgb>();
+        public readonly Frame Frame = new();
+    }
+    readonly List<SectionRun> _runs = new();
+    public int[] LedSection { get; private set; } = Array.Empty<int>(); // global LED → section index, for the preview
     (int deviceIndex, int start, int count)[] _spans = Array.Empty<(int, int, int)>();
     readonly Dictionary<int, Color[]> _lastSent = new();
     // Hue: catalogue of rooms/zones/areas from the bridge, and where each Hue light sits in the frame
@@ -51,8 +61,6 @@ public sealed class Engine : IDisposable
     public Engine(Settings s)
     {
         _settings = s.Clone();
-        _effectName = _settings.Effect;
-        _effect = EffectRegistry.Create(_effectName);
         _thread = new Thread(Run) { IsBackground = true, Name = "PrismLight engine", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
     }
@@ -63,7 +71,7 @@ public sealed class Engine : IDisposable
         _settings = s.Clone();
         if (!old.DeviceOrder.SequenceEqual(s.DeviceOrder) || !old.DisabledDevices.SequenceEqual(s.DisabledDevices)
             || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights)
-            || old.RepeatPerDevice != s.RepeatPerDevice)
+            || old.RepeatPerDevice != s.RepeatPerDevice || SectionShape(old) != SectionShape(s))
             _layoutDirty = true;
         if (old.HueAppKey != s.HueAppKey || old.HueBridgeIp != s.HueBridgeIp || old.HueClientKey != s.HueClientKey
             || !old.HueGroups.SequenceEqual(s.HueGroups) || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights))
@@ -96,40 +104,55 @@ public sealed class Engine : IDisposable
 
     public void Rescan() => _rescan = true;
 
+    /// <summary>Everything about sections that changes which LEDs belong where.</summary>
+    static string SectionShape(Settings s) =>
+        string.Join(";", s.Sections.Select(x => x.Name + ":" + x.RepeatPerDevice + ":" + string.Join(",", x.Devices)));
+
     void Run()
     {
         var sw = Stopwatch.StartNew();
-        double last = 0, phase = 0;
-        var frame = new Frame();
+        double last = 0;
         while (!_stop)
         {
             var s = _settings;
             double now = sw.Elapsed.TotalSeconds, dt = Math.Min(0.1, now - last); last = now;
-            double speed = Math.Pow(2, (s.Speed - 50) / 20.0);
-            phase += dt * speed;
 
             try
             {
                 EnsureConnected(s);
                 if (_rescan) ScanDevices(s);
-                if (_effectName != s.Effect) { _effectName = s.Effect; _effect = EffectRegistry.Create(s.Effect); _effect.Reset(_leds); }
                 if (_layoutDirty) BuildLayout(s);
 
-                // only run the sensors this effect needs
-                if (_effect.NeedsAudio) _audio.Start(); else if (_audio.Running) _audio.Stop();
-                frame.T = phase; frame.Dt = dt * speed;
-                frame.C1 = Rgb.FromArgb(s.Color1); frame.C2 = Rgb.FromArgb(s.Color2); frame.Reverse = s.ReverseDirection;
-                frame.Audio = _effect.NeedsAudio ? _audio.Snapshot() : AudioSnapshot.Silent;
-                frame.Cpu = _effect.NeedsCpu ? _cpu.Read() : 0;
-                frame.Screen = _effect.NeedsScreen ? _screen.Sample() : Array.Empty<Rgb>();
-
-                _effect.Render(frame, _leds, _frame);
-                float bright = s.Brightness / 100f;
-                var shown = new Rgb[_frame.Length];
-                for (int i = 0; i < _frame.Length; i++)
+                // switch effects per section; only run the sensors some section needs
+                for (int r = 0; r < _runs.Count; r++)
                 {
-                    var c = _frame[i];
-                    shown[i] = new Rgb(Math.Clamp(c.R, 0, 1) * bright, Math.Clamp(c.G, 0, 1) * bright, Math.Clamp(c.B, 0, 1) * bright);
+                    var look = s.LookAt(r); var run = _runs[r];
+                    if (run.EffectName != look.Effect) { run.EffectName = look.Effect; run.Effect = EffectRegistry.Create(look.Effect); run.Effect.Reset(run.Leds); }
+                }
+                bool audio = _runs.Any(r => r.Effect.NeedsAudio), cpu = _runs.Any(r => r.Effect.NeedsCpu), screen = _runs.Any(r => r.Effect.NeedsScreen);
+                if (audio) _audio.Start(); else if (_audio.Running) _audio.Stop();
+                var audioSnap = audio ? _audio.Snapshot() : AudioSnapshot.Silent;
+                double cpuVal = cpu ? _cpu.Read() : 0;
+                var screenCols = screen ? _screen.Sample() : Array.Empty<Rgb>();
+
+                var shown = new Rgb[_previewLeds.Length];
+                for (int r = 0; r < _runs.Count; r++)
+                {
+                    var look = s.LookAt(r); var run = _runs[r];
+                    if (run.Leds.Length == 0) continue;
+                    double speed = Math.Pow(2, (look.Speed - 50) / 20.0);
+                    run.Phase += dt * speed;
+                    var frame = run.Frame;
+                    frame.T = run.Phase; frame.Dt = dt * speed;
+                    frame.C1 = Rgb.FromArgb(look.Color1); frame.C2 = Rgb.FromArgb(look.Color2); frame.Reverse = look.ReverseDirection;
+                    frame.Audio = audioSnap; frame.Cpu = cpuVal; frame.Screen = screenCols;
+                    run.Effect.Render(frame, run.Leds, run.Out);
+                    float bright = look.Brightness / 100f;
+                    for (int j = 0; j < run.Out.Length; j++)
+                    {
+                        var c = run.Out[j];
+                        shown[run.Map[j]] = new Rgb(Math.Clamp(c.R, 0, 1) * bright, Math.Clamp(c.G, 0, 1) * bright, Math.Clamp(c.B, 0, 1) * bright);
+                    }
                 }
                 Preview = (_previewLeds, shown);
                 Send(shown);
@@ -305,15 +328,39 @@ public sealed class Engine : IDisposable
         _stream.Configure(s.HueBridgeIp, s.HueAppKey, s.HueClientKey, streamGroup, streamIds);
 
         // Nothing connected yet: render a demo rig in the preview only, so effects can be browsed before setup.
-        if (leds.Count == 0) leds.AddRange(DemoRig());
+        bool demo = leds.Count == 0;
+        if (demo) leds.AddRange(DemoRig());
 
-        // "Repeat on each device": every unit runs the whole effect, so its own 0..1 position replaces the chain position
-        _leds = s.RepeatPerDevice ? leds.Select(l => l with { Pos = l.X }).ToArray() : leds.ToArray();
         _previewLeds = leds.ToArray();
-        _frame = new Rgb[_leds.Length];
         _spans = spans.ToArray();
         _lastSent.Clear();
-        _effect.Reset(_leds);
+
+        // Split the chain into sections. Each section re-spreads its own units over 0..1, so a flowing effect
+        // travels across just that section's devices (in chain order).
+        int sectionCount = 1 + s.Sections.Count;
+        var ledSection = new int[leds.Count];
+        for (int i = 0; i < leds.Count; i++)
+            ledSection[i] = demo ? 0 : s.SectionOf(units[leds[i].Order].key);
+        LedSection = ledSection;
+        while (_runs.Count < sectionCount) _runs.Add(new SectionRun());
+        while (_runs.Count > sectionCount) _runs.RemoveAt(_runs.Count - 1);
+        for (int r = 0; r < sectionCount; r++)
+        {
+            var look = s.LookAt(r);
+            var idx = Enumerable.Range(0, leds.Count).Where(i => ledSection[i] == r).ToArray();
+            var orders = idx.Select(i => leds[i].Order).Distinct().OrderBy(o => o).ToList();
+            int m = Math.Max(1, orders.Count);
+            var local = idx.Select(i =>
+            {
+                var l = leds[i]; int k = orders.IndexOf(l.Order);
+                // "Repeat on each device": every unit runs the whole effect, so its own 0..1 position replaces the chain position
+                return l with { Order = k, DeviceCount = m, Pos = look.RepeatPerDevice ? l.X : (k + l.X) / m };
+            }).ToArray();
+            var run = _runs[r];
+            run.Map = idx; run.Leds = local; run.Out = new Rgb[local.Length];
+            if (run.EffectName != look.Effect) { run.EffectName = look.Effect; run.Effect = EffectRegistry.Create(look.Effect); }
+            run.Effect.Reset(local);
+        }
     }
 
     /// <summary>Puts a device into PrismLight-controlled mode. LampArray devices get an Autonomous→Direct toggle,

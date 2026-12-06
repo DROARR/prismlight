@@ -9,9 +9,10 @@ PrismLight (effects, tray, Hue)  ──SDK──►  OpenRGB server (hardware dr
 
 PrismLight doesn't talk to hardware directly. It uses [OpenRGB](https://openrgb.org) as the hardware layer, so it supports whatever OpenRGB supports. PrismLight provides the effects, the device ordering, the Hue integration and a small tray UI. It's a single exe of about 1.4 MB, and effects take well under 0.1 ms per frame.
 
-## Effects (60)
+## Effects (72)
 
 - **Scenes** (calm, nature-inspired looks that make the PC pretty): Forest, Jungle, Snowcap Mountains, Sunset Beach, Golden Hour, Coral Reef, Arctic Night, Cherry Blossom, Autumn Woods, Desert Dunes, Lavender Fields, Spring Meadow, Volcano, Galaxy, Ice Cave, Neon City
+- **Holidays:** Halloween, Haunted House, Pumpkin Patch, Christmas (a multicolour string that cycles through Steady, Chase, Glow, Sparkle and Twinkle), Christmas Red & Green, Candy Cane, Holiday Lights, Winter Wonderland, St. Patrick's, New Year's, Valentine's, Fourth of July. They're designed to look good on slow-updating outdoor Hue lights too.
 - **Flowing:** Rainbow Wave, Color Wave, Comet, Dual Comet, Scanner, Meteor Rain, Marquee, Color Wipe, Ripple, Rainbow Spin, Bouncing Balls
 - **Ambient:** Aurora, Ocean, Fire (burns upward on keyboards), Candle, Lava Lamp, Plasma, Starfield, Digital Rain, Heartbeat, Synthwave, Sunset, Sparkle, Holiday Lights, Dissolve, Thunderstorm
 - **Party:** Party, Police, Fireworks, Cyber Glitch
@@ -21,6 +22,16 @@ PrismLight doesn't talk to hardware directly. It uses [OpenRGB](https://openrgb.
 By default one effect **flows across the chain** of devices in the order you choose. Turn on **Repeat on each device** (on the Effects tab, in the tray menu, or with `--repeat on`) and every PC part and Hue room runs the whole effect on its own instead.
 
 Every effect has speed, brightness, two colours and a reverse option. You can also switch effects and brightness from the tray icon's right-click menu. A live preview shows every device, and a demo layout lets you browse effects before any hardware is connected.
+
+## Sections: separate lights, separate settings
+
+Run different effects on different groups of lights at the same time, for example **Christmas on the outside lights** while the **PC and Guest Room run Sunset Beach**.
+
+1. On the **Effects** tab, click **+ New section** and give it a name, such as "Outside".
+2. On the **Devices** tab, select a device or Hue room and set its **Section**.
+3. Back on the **Effects** tab, pick the section at the top. The effect, colours, speed, brightness and Repeat switch then apply to that section only.
+
+Anything not assigned to a section stays in **Main**. The tray menu gets a submenu per section, and the command line takes `--section NAME`, for example `PrismLight.exe --section Outside --effect Halloween`. A Hue light can only be in one section; if it's in several ticked groups, the first group in the device order wins.
 
 ## Setup
 

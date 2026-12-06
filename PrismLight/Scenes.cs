@@ -17,14 +17,14 @@ public sealed record SceneStyle(
 /// <summary>A scene: tuned to look calm and pretty on PC hardware and Hue lights alike.</summary>
 sealed class SceneEffect : Effect
 {
-    readonly string _name;
+    readonly string _name, _category;
     readonly SceneStyle _s;
     float[] _acc = Array.Empty<float>(), _accAge = Array.Empty<float>();
     int[] _accColor = Array.Empty<int>();
 
-    public SceneEffect(string name, SceneStyle style) { _name = name; _s = style; }
+    public SceneEffect(string name, SceneStyle style, string category = "Scenes") { _name = name; _s = style; _category = category; }
     public override string Name => _name;
-    public override string Category => "Scenes";
+    public override string Category => _category;
 
     public override void Reset(LedInfo[] leds)
     {

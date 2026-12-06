@@ -48,21 +48,29 @@ sealed class TrayApp : ApplicationContext
         Remote.Listen(cmd => ui.Post(_ => ApplyCommand(cmd), null));
     }
 
-    /// <summary>Handles commands from a second launch: --effect NAME, --brightness N, --speed N, --color1/--color2 RRGGBB, --show.</summary>
+    /// <summary>Handles commands from a second launch: [--section NAME] --effect NAME, --brightness N, --speed N,
+    /// --color1/--color2 RRGGBB, --repeat on|off, --show. Without --section, the Main section is changed.</summary>
     void ApplyCommand(string[] a)
     {
         string? Arg(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
+        ILook look = _s;
+        if (Arg("--section") is { } secName)
+        {
+            var sec = _s.Sections.FirstOrDefault(x => x.Name.Equals(secName, StringComparison.OrdinalIgnoreCase));
+            if (sec == null) return; // unknown section: change nothing rather than the wrong lights
+            look = sec;
+        }
         if (Arg("--effect") is { } fx)
         {
-            var match = EffectRegistry.All.FirstOrDefault(e => e.Name.Equals(fx, StringComparison.OrdinalIgnoreCase)
-                || e.Name.StartsWith(fx, StringComparison.OrdinalIgnoreCase)).Name;
-            if (match != null) _s.Effect = match;
+            var match = EffectRegistry.All.FirstOrDefault(e => e.Name.Equals(fx, StringComparison.OrdinalIgnoreCase)).Name
+                     ?? EffectRegistry.All.FirstOrDefault(e => e.Name.StartsWith(fx, StringComparison.OrdinalIgnoreCase)).Name;
+            if (match != null) look.Effect = match;
         }
-        if (int.TryParse(Arg("--brightness"), out var b)) _s.Brightness = Math.Clamp(b, 0, 100);
-        if (int.TryParse(Arg("--speed"), out var sp)) _s.Speed = Math.Clamp(sp, 1, 100);
-        if (Arg("--repeat") is { } rp) _s.RepeatPerDevice = rp is "on" or "true" or "1";
-        if (Arg("--color1") is { } c1 && int.TryParse(c1.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v1)) _s.Color1 = unchecked((int)0xFF000000) | v1;
-        if (Arg("--color2") is { } c2 && int.TryParse(c2.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v2)) _s.Color2 = unchecked((int)0xFF000000) | v2;
+        if (int.TryParse(Arg("--brightness"), out var b)) look.Brightness = Math.Clamp(b, 0, 100);
+        if (int.TryParse(Arg("--speed"), out var sp)) look.Speed = Math.Clamp(sp, 1, 100);
+        if (Arg("--repeat") is { } rp) look.RepeatPerDevice = rp is "on" or "true" or "1";
+        if (Arg("--color1") is { } c1 && int.TryParse(c1.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v1)) look.Color1 = unchecked((int)0xFF000000) | v1;
+        if (Arg("--color2") is { } c2 && int.TryParse(c2.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v2)) look.Color2 = unchecked((int)0xFF000000) | v2;
         if (a.Contains("--show")) ShowForm();
         Changed();
         _form?.SyncFromSettings();
@@ -88,30 +96,43 @@ sealed class TrayApp : ApplicationContext
         m.Items.Clear();
         m.Items.Add("Open PrismLight", null, (_, _) => ShowForm()).Font = new Font(m.Font, FontStyle.Bold);
         m.Items.Add(new ToolStripSeparator());
+        var looks = _s.AllLooks().ToList();
+        if (looks.Count == 1) AddLookItems(m.Items, _s);
+        else // one submenu per section: "Main ▸", "Outside ▸", …
+            for (int i = 0; i < looks.Count; i++)
+            {
+                var sub = new ToolStripMenuItem((i == 0 ? "Main" : _s.Sections[i - 1].Name) + "   (" + looks[i].Effect + ")");
+                AddLookItems(sub.DropDownItems, looks[i]);
+                m.Items.Add(sub);
+            }
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Exit", null, (_, _) => ExitApp());
+    }
+
+    void AddLookItems(ToolStripItemCollection items, ILook look)
+    {
         foreach (var grp in EffectRegistry.All.GroupBy(e => e.Category).OrderBy(g => Array.IndexOf(EffectRegistry.CategoryOrder, g.Key)))
         {
             var sub = new ToolStripMenuItem(grp.Key);
             foreach (var (name, _) in grp)
             {
-                var item = new ToolStripMenuItem(name) { Checked = _s.Effect == name };
-                item.Click += (_, _) => { _s.Effect = name; Changed(); _form?.SyncFromSettings(); };
+                var item = new ToolStripMenuItem(name) { Checked = look.Effect == name };
+                item.Click += (_, _) => { look.Effect = name; Changed(); _form?.SyncFromSettings(); };
                 sub.DropDownItems.Add(item);
             }
-            m.Items.Add(sub);
+            items.Add(sub);
         }
         var bright = new ToolStripMenuItem("Brightness");
-        foreach (var b in new[] { 100, 75, 50, 25, 10 })
+        foreach (var b in new[] { 100, 75, 50, 25, 10, 0 })
         {
-            var item = new ToolStripMenuItem(b + "%") { Checked = _s.Brightness == b };
-            item.Click += (_, _) => { _s.Brightness = b; Changed(); _form?.SyncFromSettings(); };
+            var item = new ToolStripMenuItem(b == 0 ? "Off" : b + "%") { Checked = look.Brightness == b };
+            item.Click += (_, _) => { look.Brightness = b; Changed(); _form?.SyncFromSettings(); };
             bright.DropDownItems.Add(item);
         }
-        m.Items.Add(bright);
-        var rep = new ToolStripMenuItem("Repeat on each device") { Checked = _s.RepeatPerDevice };
-        rep.Click += (_, _) => { _s.RepeatPerDevice = !_s.RepeatPerDevice; Changed(); _form?.SyncFromSettings(); };
-        m.Items.Add(rep);
-        m.Items.Add(new ToolStripSeparator());
-        m.Items.Add("Exit", null, (_, _) => ExitApp());
+        items.Add(bright);
+        var rep = new ToolStripMenuItem("Repeat on each device") { Checked = look.RepeatPerDevice };
+        rep.Click += (_, _) => { look.RepeatPerDevice = !look.RepeatPerDevice; Changed(); _form?.SyncFromSettings(); };
+        items.Add(rep);
     }
 
     void ExitApp()

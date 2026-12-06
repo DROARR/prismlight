@@ -23,6 +23,12 @@ sealed class MainForm : Form
     readonly Button _c1 = new(), _c2 = new();
     readonly CheckBox _reverse = Check("Reverse direction");
     readonly CheckBox _repeat = Check("Repeat on each device (every PC part and Hue room runs the whole effect)");
+    // sections: which section the Effects tab is editing (0 = Main)
+    int _sec;
+    ILook L => _s.LookAt(_sec);
+    readonly ComboBox _section = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230, FlatStyle = FlatStyle.Flat };
+    readonly ComboBox _devSection = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, FlatStyle = FlatStyle.Flat };
+    string SectionName(int i) => i <= 0 ? "Main" : _s.Sections[i - 1].Name;
     // devices page
     readonly CheckedListBox _devices = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
     // hue page
@@ -45,7 +51,7 @@ sealed class MainForm : Form
         BackColor = Bg; ForeColor = Fg; Font = new Font("Segoe UI", 9.5f);
         StartPosition = FormStartPosition.CenterScreen;
 
-        _preview = new PreviewPanel(engine) { Dock = DockStyle.Top, Height = 172 };
+        _preview = new PreviewPanel(engine, i => i <= 0 || i > _s.Sections.Count ? "" : _s.Sections[i - 1].Name) { Dock = DockStyle.Top, Height = 172 };
         Controls.Add(_pages); Controls.Add(_tabs); Controls.Add(_preview); Controls.Add(_status);
 
         AddTab("Effects", BuildEffectsPage());
@@ -59,6 +65,7 @@ sealed class MainForm : Form
         t.Tick += (_, _) => { _preview.Invalidate(); _status.Text = _engine.Status; _hueStatus.Text = _engine.HueStatus; };
         t.Start();
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        RefreshSectionLists();
         SyncFromSettings();
         RefreshDevices();
     }
@@ -79,7 +86,7 @@ sealed class MainForm : Form
         _effects.SelectedIndexChanged += (_, _) =>
         {
             if (_syncing || _effects.SelectedItems.Count == 0) return;
-            _s.Effect = _effects.SelectedItems[0].Text; _changed();
+            L.Effect = _effects.SelectedItems[0].Text; _changed();
         };
 
         var right = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(20, 0, 0, 0), AutoScroll = true };
@@ -88,7 +95,7 @@ sealed class MainForm : Form
         right.Controls.Add(Header("Colours (used by Static, Gradient, Breathing, Comet, Color Wave, Lava Lamp, Starfield…)"));
         var colors = new FlowLayoutPanel { AutoSize = true };
         StyleColorButton(_c1, "Colour 1"); StyleColorButton(_c2, "Colour 2");
-        var swap = Btn("⇄ Swap", (_, _) => { (_s.Color1, _s.Color2) = (_s.Color2, _s.Color1); SyncFromSettings(); _changed(); });
+        var swap = Btn("⇄ Swap", (_, _) => { (L.Color1, L.Color2) = (L.Color2, L.Color1); SyncFromSettings(); _changed(); });
         colors.Controls.AddRange(new Control[] { _c1, _c2, swap });
         right.Controls.Add(colors);
         right.Controls.Add(_reverse);
@@ -101,14 +108,79 @@ sealed class MainForm : Form
                    "so it matches what Philips Hue Sync does with your room lights."
         });
 
-        _speed.ValueChanged += (_, _) => { if (!_syncing) { _s.Speed = _speed.Value; _changed(); } };
-        _bright.ValueChanged += (_, _) => { if (!_syncing) { _s.Brightness = _bright.Value; _changed(); } };
+        _speed.ValueChanged += (_, _) => { if (!_syncing) { L.Speed = _speed.Value; _changed(); } };
+        _bright.ValueChanged += (_, _) => { if (!_syncing) { L.Brightness = _bright.Value; _changed(); } };
         _c1.Click += (_, _) => PickColor(true); _c2.Click += (_, _) => PickColor(false);
-        _reverse.CheckedChanged += (_, _) => { if (!_syncing) { _s.ReverseDirection = _reverse.Checked; _changed(); } };
-        _repeat.CheckedChanged += (_, _) => { if (!_syncing) { _s.RepeatPerDevice = _repeat.Checked; _changed(); } };
+        _reverse.CheckedChanged += (_, _) => { if (!_syncing) { L.ReverseDirection = _reverse.Checked; _changed(); } };
+        _repeat.CheckedChanged += (_, _) => { if (!_syncing) { L.RepeatPerDevice = _repeat.Checked; _changed(); } };
 
-        page.Controls.Add(right); page.Controls.Add(_effects);
+        // section bar: every control on this tab edits the chosen section
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(0, 0, 0, 6) };
+        bar.Controls.Add(new Label { Text = "Section:", AutoSize = true, Margin = new Padding(3, 8, 3, 3), Font = new Font("Segoe UI Semibold", 10f) });
+        _section.BackColor = Panel2; _section.ForeColor = Fg;
+        _section.SelectedIndexChanged += (_, _) => { if (_syncing) return; _sec = _section.SelectedIndex; SyncFromSettings(); };
+        bar.Controls.Add(_section);
+        bar.Controls.Add(Btn("+ New section", (_, _) => NewSection()));
+        bar.Controls.Add(Btn("Rename", (_, _) => RenameSection()));
+        bar.Controls.Add(Btn("Delete", (_, _) => DeleteSection()));
+
+        page.Controls.Add(right); page.Controls.Add(_effects); page.Controls.Add(bar);
         return page;
+    }
+
+    void RefreshSectionLists()
+    {
+        bool was = _syncing; _syncing = true;
+        var names = Enumerable.Range(0, _s.Sections.Count + 1)
+            .Select(i => i == 0 ? "Main (everything not in another section)" : _s.Sections[i - 1].Name).ToArray();
+        _section.Items.Clear(); _section.Items.AddRange(names);
+        _sec = Math.Clamp(_sec, 0, _s.Sections.Count);
+        _section.SelectedIndex = _sec;
+        _devSection.Items.Clear(); _devSection.Items.AddRange(Enumerable.Range(0, _s.Sections.Count + 1).Select(SectionName).ToArray());
+        _syncing = was;
+    }
+
+    void NewSection()
+    {
+        var name = Prompt("New section", "Name for the new section (e.g. Outside, Guest Room):", "Outside");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        _s.Sections.Add(new Section { Name = name.Trim() });
+        _sec = _s.Sections.Count;
+        _changed(); RefreshSectionLists(); SyncFromSettings(); RefreshDevices();
+        MessageBox.Show(this, $"Section \"{name.Trim()}\" created.\n\nNow open the Devices tab, select the devices or Hue rooms that belong to it, and set their Section to \"{name.Trim()}\".",
+            "PrismLight", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    void RenameSection()
+    {
+        if (_sec == 0) { MessageBox.Show(this, "The Main section can't be renamed.", "PrismLight"); return; }
+        var name = Prompt("Rename section", "New name:", _s.Sections[_sec - 1].Name);
+        if (string.IsNullOrWhiteSpace(name)) return;
+        _s.Sections[_sec - 1].Name = name.Trim();
+        _changed(); RefreshSectionLists(); RefreshDevices();
+    }
+
+    void DeleteSection()
+    {
+        if (_sec == 0) { MessageBox.Show(this, "The Main section can't be deleted.", "PrismLight"); return; }
+        var sec = _s.Sections[_sec - 1];
+        if (MessageBox.Show(this, $"Delete section \"{sec.Name}\"? Its devices go back to the Main section.", "PrismLight",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        _s.Sections.RemoveAt(_sec - 1);
+        _sec = 0;
+        _changed(); RefreshSectionLists(); SyncFromSettings(); RefreshDevices();
+    }
+
+    string? Prompt(string title, string text, string value)
+    {
+        using var dlg = new Form { Text = title, BackColor = Bg, ForeColor = Fg, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, ClientSize = new Size(380, 120) };
+        var lbl = new Label { Text = text, AutoSize = true, Location = new Point(12, 12) };
+        var box = new TextBox { Text = value, Location = new Point(12, 40), Width = 350, BackColor = Panel2, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle };
+        var ok = Btn("OK", (_, _) => dlg.DialogResult = DialogResult.OK); ok.Location = new Point(290, 76);
+        dlg.Controls.AddRange(new Control[] { lbl, box, ok });
+        dlg.AcceptButton = ok;
+        return dlg.ShowDialog(this) == DialogResult.OK ? box.Text : null;
     }
 
     Control BuildDevicesPage()
@@ -120,6 +192,15 @@ sealed class MainForm : Form
         side.Controls.Add(Btn("▼ Move down", (_, _) => MoveDevice(1)));
         side.Controls.Add(Btn("⟳ Rescan", (_, _) => _engine.Rescan()));
         side.Controls.Add(Btn("LED counts…", (_, _) => EditZoneSizes()));
+        side.Controls.Add(new Label { Text = "Section:", AutoSize = true, Margin = new Padding(3, 14, 3, 0) });
+        _devSection.BackColor = Panel2; _devSection.ForeColor = Fg;
+        _devSection.SelectedIndexChanged += (_, _) => { if (!_syncing) AssignSelectedDevice(_devSection.SelectedIndex); };
+        side.Controls.Add(_devSection);
+        _devices.SelectedIndexChanged += (_, _) =>
+        {
+            if (_devices.SelectedItem is not DeviceItem it) return;
+            bool was = _syncing; _syncing = true; _devSection.SelectedIndex = _s.SectionOf(it.Entry.Key); _syncing = was;
+        };
         var info = new Label
         {
             Dock = DockStyle.Top, Height = 44, ForeColor = Dim,
@@ -264,13 +345,13 @@ sealed class MainForm : Form
     {
         if (InvokeRequired) { BeginInvoke(SyncFromSettings); return; }
         _syncing = true;
-        foreach (ListViewItem it in _effects.Items) it.Selected = it.Text == _s.Effect;
-        _speed.Value = Math.Clamp(_s.Speed, 1, 100);
-        _bright.Value = Math.Clamp(_s.Brightness, 0, 100);
-        _c1.BackColor = Color.FromArgb(_s.Color1); _c2.BackColor = Color.FromArgb(_s.Color2);
+        foreach (ListViewItem it in _effects.Items) it.Selected = it.Text == L.Effect;
+        _speed.Value = Math.Clamp(L.Speed, 1, 100);
+        _bright.Value = Math.Clamp(L.Brightness, 0, 100);
+        _c1.BackColor = Color.FromArgb(L.Color1); _c2.BackColor = Color.FromArgb(L.Color2);
         _c1.ForeColor = Contrast(_c1.BackColor); _c2.ForeColor = Contrast(_c2.BackColor);
-        _reverse.Checked = _s.ReverseDirection;
-        _repeat.Checked = _s.RepeatPerDevice;
+        _reverse.Checked = L.ReverseDirection;
+        _repeat.Checked = L.RepeatPerDevice;
         _hueIp.Text = _s.HueBridgeIp; _hueOn.Checked = _s.HueEnabled;
         _orgbPath.Text = _s.OpenRgbExePath; _fps.Value = Math.Clamp(_s.Fps, 5, 60);
         _syncing = false;
@@ -278,12 +359,15 @@ sealed class MainForm : Form
 
     void RefreshDevices()
     {
+        // grow the preview so every device and Hue group gets a readable row
+        float dpi = DeviceDpi / 96f;
+        _preview.Height = (int)(Math.Clamp(14 + 17 * Math.Max(4, _engine.Devices.Count(d => !_s.DisabledDevices.Contains(d.Key))), 120, 300) * dpi);
         _syncing = true;
         // unknown devices go to the end in the engine's own order (OpenRGB devices, then Hue groups)
         var devs = _engine.Devices.Select((d, i) => (d, i))
             .OrderBy(x => { int o = _s.DeviceOrder.IndexOf(x.d.Key); return o < 0 ? 1000 + x.i : o; }).Select(x => x.d).ToList();
         _devices.Items.Clear();
-        foreach (var d in devs) _devices.Items.Add(new DeviceItem(d), !_s.DisabledDevices.Contains(d.Key));
+        foreach (var d in devs) _devices.Items.Add(new DeviceItem(d, _s.SectionOf(d.Key) == 0 ? "" : SectionName(_s.SectionOf(d.Key))), !_s.DisabledDevices.Contains(d.Key));
         _syncing = false;
         _s.DeviceOrder = devs.Select(d => d.Key).Union(_s.DeviceOrder).ToList(); // remember devices that are temporarily missing
     }
@@ -304,9 +388,9 @@ sealed class MainForm : Form
 
     void PickColor(bool first)
     {
-        using var dlg = new ColorDialog { FullOpen = true, Color = Color.FromArgb(first ? _s.Color1 : _s.Color2) };
+        using var dlg = new ColorDialog { FullOpen = true, Color = Color.FromArgb(first ? L.Color1 : L.Color2) };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        if (first) _s.Color1 = dlg.Color.ToArgb(); else _s.Color2 = dlg.Color.ToArgb();
+        if (first) L.Color1 = dlg.Color.ToArgb(); else L.Color2 = dlg.Color.ToArgb();
         SyncFromSettings(); _changed();
     }
 
@@ -387,7 +471,20 @@ sealed class MainForm : Form
     }
     static Color Contrast(Color c) => c.R * 0.3 + c.G * 0.59 + c.B * 0.11 > 140 ? Color.Black : Color.White;
 
-    sealed record DeviceItem(DeviceEntry Entry) { public override string ToString() => $"{Entry.Name}   ·  {Entry.Type}, {Entry.LedCount} LEDs"; }
+    sealed record DeviceItem(DeviceEntry Entry, string Section)
+    {
+        public override string ToString() => $"{Entry.Name}   ·  {Entry.Type}, {Entry.LedCount} LEDs" + (Section == "" ? "" : $"   →  {Section}");
+    }
+
+    void AssignSelectedDevice(int section)
+    {
+        if (_devices.SelectedItem is not DeviceItem it || section < 0) return;
+        foreach (var sec in _s.Sections) sec.Devices.Remove(it.Entry.Key);
+        if (section > 0) _s.Sections[section - 1].Devices.Add(it.Entry.Key);
+        int keep = _devices.SelectedIndex;
+        _changed(); RefreshDevices();
+        if (keep >= 0 && keep < _devices.Items.Count) _devices.SelectedIndex = keep;
+    }
     sealed record HueItem(string Id, string Name) { public override string ToString() => Name; }
     sealed record HueGroupItem(HueGroup Group, bool CanStream)
     {
@@ -401,9 +498,10 @@ sealed class PreviewPanel : Panel
 {
     readonly Engine _engine;
     readonly Font _label = new("Segoe UI", 8.5f);
-    public PreviewPanel(Engine engine)
+    readonly Func<int, string> _sectionName;
+    public PreviewPanel(Engine engine, Func<int, string> sectionName)
     {
-        _engine = engine; DoubleBuffered = true; BackColor = Color.FromArgb(12, 12, 16);
+        _engine = engine; _sectionName = sectionName; DoubleBuffered = true; BackColor = Color.FromArgb(12, 12, 16);
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -423,6 +521,9 @@ sealed class PreviewPanel : Panel
         {
             int dev = grp.First().l.Device;
             string name = dev <= -100 && dev > -200 ? Engine.DemoNames[-100 - dev] : names.GetValueOrDefault(dev, "Device");
+            var secMap = _engine.LedSection; int firstLed = grp.First().i;
+            string sec = firstLed < secMap.Length ? _sectionName(secMap[firstLed]) : "";
+            if (sec != "") name = "[" + sec + "] " + name;
             TextRenderer.DrawText(g, name, _label, new Rectangle(8, (int)y, 200, (int)rowH), Color.FromArgb(160, 160, 175), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
             labelW = 210;
             var items = grp.ToList();

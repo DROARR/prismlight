@@ -85,7 +85,7 @@ static class SelfTest
     public static int ScenesPreview()
     {
         var leds = TestRig(false);
-        var names = EffectRegistry.All.Where(e => e.Category == "Scenes").Select(e => e.Name).ToList();
+        var names = EffectRegistry.All.Where(e => e.Category is "Scenes" or "Holidays").Select(e => e.Name).ToList();
         const int W = 260, H = 150, Cols = 4;
         using var bmp = new Bitmap(W * Cols, H * ((names.Count + Cols - 1) / Cols));
         using var g = Graphics.FromImage(bmp);

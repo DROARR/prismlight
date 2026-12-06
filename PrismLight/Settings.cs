@@ -2,7 +2,35 @@ using System.Text.Json;
 
 namespace PrismLight;
 
-public sealed class Settings
+/// <summary>Everything that defines how a group of lights looks. The Main section is the top-level Settings itself;
+/// extra sections (e.g. "Outside") each carry their own.</summary>
+public interface ILook
+{
+    string Effect { get; set; }
+    int Speed { get; set; }
+    int Brightness { get; set; }
+    int Color1 { get; set; }
+    int Color2 { get; set; }
+    bool ReverseDirection { get; set; }
+    bool RepeatPerDevice { get; set; }
+}
+
+/// <summary>A separately controlled group of lights (its own effect, colours, speed, brightness).</summary>
+public sealed class Section : ILook
+{
+    public string Name { get; set; } = "Section";
+    /// <summary>Device keys (OpenRGB "name|location" or "hue:<groupId>") that belong to this section.</summary>
+    public List<string> Devices { get; set; } = new();
+    public string Effect { get; set; } = "Holiday Lights";
+    public int Speed { get; set; } = 50;
+    public int Brightness { get; set; } = 100;
+    public int Color1 { get; set; } = unchecked((int)0xFFFF7A00);
+    public int Color2 { get; set; } = unchecked((int)0xFF8A2BE2);
+    public bool ReverseDirection { get; set; }
+    public bool RepeatPerDevice { get; set; } = true;
+}
+
+public sealed class Settings : ILook
 {
     public string Effect { get; set; } = "Rainbow Wave";
     public int Speed { get; set; } = 50;          // 1..100
@@ -21,6 +49,14 @@ public sealed class Settings
     /// <summary>LED counts for resizable zones (ARGB headers, strip channels), keyed "deviceKey|zoneName".
     /// OpenRGB can't detect what's plugged into a header, so PrismLight re-applies these on every connect.</summary>
     public Dictionary<string, int> ZoneSizes { get; set; } = new();
+    /// <summary>Extra sections, each run separately. Devices not in any of them belong to the Main section.</summary>
+    public List<Section> Sections { get; set; } = new();
+
+    /// <summary>Main (index 0) followed by the extra sections.</summary>
+    public IEnumerable<ILook> AllLooks() { yield return this; foreach (var s in Sections) yield return s; }
+    public ILook LookAt(int i) => i <= 0 || i > Sections.Count ? this : Sections[i - 1];
+    /// <summary>Which section a device belongs to: 0 = Main, n = Sections[n-1].</summary>
+    public int SectionOf(string deviceKey) { int i = Sections.FindIndex(s => s.Devices.Contains(deviceKey)); return i + 1; }
 
     // Philips Hue: when enabled, PrismLight drives the chosen Hue lights with the same effect.
     // (Leave off while the Hue Sync app is syncing — it owns those lights during a sync.)
