@@ -9,8 +9,9 @@ PrismLight (effects, tray, Hue)  ──SDK──►  OpenRGB server (hardware dr
 
 PrismLight doesn't talk to hardware directly. It uses [OpenRGB](https://openrgb.org) as the hardware layer, so it supports whatever OpenRGB supports. PrismLight provides the effects, the device ordering, the Hue integration and a small tray UI. It's a single exe of about 1.4 MB, and effects take well under 0.1 ms per frame.
 
-## Effects (44)
+## Effects (60)
 
+- **Scenes** (calm, nature-inspired looks that make the PC pretty): Forest, Jungle, Snowcap Mountains, Sunset Beach, Golden Hour, Coral Reef, Arctic Night, Cherry Blossom, Autumn Woods, Desert Dunes, Lavender Fields, Spring Meadow, Volcano, Galaxy, Ice Cave, Neon City
 - **Flowing:** Rainbow Wave, Color Wave, Comet, Dual Comet, Scanner, Meteor Rain, Marquee, Color Wipe, Ripple, Rainbow Spin, Bouncing Balls
 - **Ambient:** Aurora, Ocean, Fire (burns upward on keyboards), Candle, Lava Lamp, Plasma, Starfield, Digital Rain, Heartbeat, Synthwave, Sunset, Sparkle, Holiday Lights, Dissolve, Thunderstorm
 - **Party:** Party, Police, Fireworks, Cyber Glitch

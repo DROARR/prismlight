@@ -81,6 +81,45 @@ static class SelfTest
     }
     const int HueDesk = -1000, HueZone = -1001;
 
+    /// <summary>`--scenes-preview`: draws every scene on the demo PC (one row per device, keyboard as a grid) to scenes.png.</summary>
+    public static int ScenesPreview()
+    {
+        var leds = TestRig(false);
+        var names = EffectRegistry.All.Where(e => e.Category == "Scenes").Select(e => e.Name).ToList();
+        const int W = 260, H = 150, Cols = 4;
+        using var bmp = new Bitmap(W * Cols, H * ((names.Count + Cols - 1) / Cols));
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(Color.FromArgb(14, 14, 18));
+        using var font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        for (int n = 0; n < names.Count; n++)
+        {
+            var fx = EffectRegistry.Create(names[n]); fx.Reset(leds);
+            var o = new Rgb[leds.Length];
+            var f = new Frame { Rng = new Random(3) };
+            for (int k = 0; k < 300; k++) { f.Dt = 1 / 30.0; f.T += f.Dt; fx.Render(f, leds, o); }
+            int ox = (n % Cols) * W, oy = (n / Cols) * H;
+            g.DrawString(names[n], font, Brushes.White, ox + 6, oy + 3);
+            var rows = leds.Select((l, i) => (l, i)).GroupBy(x => x.l.Order).OrderBy(x => x.Key).ToList();
+            float y = oy + 22;
+            foreach (var row in rows)
+            {
+                var items = row.ToList();
+                bool matrix = items[0].l.IsMatrix;
+                float rh = matrix ? 30 : 9;
+                foreach (var (l, i) in items)
+                {
+                    var c = o[i];
+                    using var br = new SolidBrush(Color.FromArgb((int)(Math.Clamp(c.R, 0, 1) * 255), (int)(Math.Clamp(c.G, 0, 1) * 255), (int)(Math.Clamp(c.B, 0, 1) * 255)));
+                    if (matrix) g.FillRectangle(br, ox + 6 + (float)l.X * (W - 22), y + (float)l.Y * (rh - 5), (W - 12) / 18f - 1, rh / 6f - 1);
+                    else g.FillRectangle(br, ox + 6 + (float)l.X * (W - 12 - (W - 12f) / items.Count), y, Math.Max(2, (W - 12f) / items.Count - 1), rh - 2);
+                }
+                y += rh;
+            }
+        }
+        bmp.Save(Path.Combine(AppContext.BaseDirectory, "scenes.png"));
+        return 0;
+    }
+
     public static int Run()
     {
         var report = new List<string> { "effect                              mode    PC bright  motion   ms/frame | Hue: lit%  colours  red+blue" };

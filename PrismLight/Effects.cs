@@ -465,7 +465,9 @@ sealed class ScreenAmbientEffect : Effect
 
 public static class EffectRegistry
 {
-    public static readonly Func<Effect>[] Factories =
+    public static readonly Func<Effect>[] Factories = Scenes.All
+        .Select(sc => (Func<Effect>)(() => new SceneEffect(sc.Name, sc.Style)))
+        .Concat(new Func<Effect>[]
     {
         () => new RainbowWaveEffect(), () => new SpectrumCycleEffect(), () => new ColorWaveEffect(),
         () => new CometEffect(), () => new DualCometEffect(), () => new ScannerEffect(), () => new MeteorRainEffect(),
@@ -478,9 +480,9 @@ public static class EffectRegistry
         () => new ScreenAmbientEffect(), () => new AudioSpectrumEffect(), () => new AudioPulseEffect(), () => new VuMeterEffect(), () => new BeatFlashEffect(), () => new CpuMeterEffect(),
         () => new StaticEffect(), () => new GradientEffect(), () => new BreathingEffect(), () => new ColorShiftEffect(), () => new PulseEffect(),
         () => new StrobeEffect(), () => new OffEffect(),
-    };
+    }).ToArray();
 
-    public static readonly string[] CategoryOrder = { "Flowing", "Ambient", "Party", "Reactive", "Basic" };
+    public static readonly string[] CategoryOrder = { "Scenes", "Flowing", "Ambient", "Party", "Reactive", "Basic" };
 
     public static readonly (string Name, string Category)[] All =
         Factories.Select(fn => { var e = fn(); return (e.Name, e.Category); }).ToArray();
