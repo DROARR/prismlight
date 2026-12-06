@@ -28,7 +28,14 @@ public sealed class Engine : IDisposable
         public LedInfo[] Leds = Array.Empty<LedInfo>(); // positions re-spread across just this section
         public Rgb[] Out = Array.Empty<Rgb>();
         public readonly Frame Frame = new();
+        // schedule state (re-evaluated every 15 s)
+        public bool On = true;
+        public string? ScheduledEffect;
+        public string Status = "";
+        public DateTime NextCheck = DateTime.MinValue;
     }
+    /// <summary>Per-section status line for the UI, e.g. "Christmas · on until 12:00 AM".</summary>
+    public string SectionStatus(int i) { var r = _runs; return i >= 0 && i < r.Count ? r[i].Status : ""; }
     readonly List<SectionRun> _runs = new();
     public int[] LedSection { get; private set; } = Array.Empty<int>(); // global LED → section index, for the preview
     (int deviceIndex, int start, int count)[] _spans = Array.Empty<(int, int, int)>();
@@ -104,6 +111,18 @@ public sealed class Engine : IDisposable
 
     public void Rescan() => _rescan = true;
 
+    void UpdateSchedule(Settings s, int r, SectionRun run)
+    {
+        if (DateTime.Now < run.NextCheck) return;
+        run.NextCheck = DateTime.Now.AddSeconds(15);
+        if (r == 0) { run.On = true; run.ScheduledEffect = null; run.Status = ""; return; } // Main always runs
+        var sec = s.Sections[r - 1];
+        var st = Scheduler.Evaluate(sec.Schedule, sec.Effect, s.Latitude, s.Longitude, DateTime.Now);
+        run.On = st.On; run.ScheduledEffect = st.Effect; run.Status = st.Status;
+    }
+    /// <summary>Forces schedules to be re-checked now (after the user edits one).</summary>
+    public void RecheckSchedules() { foreach (var r in _runs) r.NextCheck = DateTime.MinValue; }
+
     /// <summary>Everything about sections that changes which LEDs belong where.</summary>
     static string SectionShape(Settings s) =>
         string.Join(";", s.Sections.Select(x => x.Name + ":" + x.RepeatPerDevice + ":" + string.Join(",", x.Devices)));
@@ -127,7 +146,9 @@ public sealed class Engine : IDisposable
                 for (int r = 0; r < _runs.Count; r++)
                 {
                     var look = s.LookAt(r); var run = _runs[r];
-                    if (run.EffectName != look.Effect) { run.EffectName = look.Effect; run.Effect = EffectRegistry.Create(look.Effect); run.Effect.Reset(run.Leds); }
+                    UpdateSchedule(s, r, run);
+                    string want = run.ScheduledEffect ?? look.Effect;
+                    if (run.EffectName != want) { run.EffectName = want; run.Effect = EffectRegistry.Create(want); run.Effect.Reset(run.Leds); }
                 }
                 bool audio = _runs.Any(r => r.Effect.NeedsAudio), cpu = _runs.Any(r => r.Effect.NeedsCpu), screen = _runs.Any(r => r.Effect.NeedsScreen);
                 if (audio) _audio.Start(); else if (_audio.Running) _audio.Stop();
@@ -140,6 +161,7 @@ public sealed class Engine : IDisposable
                 {
                     var look = s.LookAt(r); var run = _runs[r];
                     if (run.Leds.Length == 0) continue;
+                    if (!run.On) continue; // scheduled off: its lights stay black (Hue lights get one "off", then are left alone)
                     double speed = Math.Pow(2, (look.Speed - 50) / 20.0);
                     run.Phase += dt * speed;
                     var frame = run.Frame;

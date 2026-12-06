@@ -10,7 +10,36 @@ static class Program
     {
         if (args.Contains("--selftest")) { Environment.Exit(SelfTest.Run()); return; }
         if (args.Contains("--devices")) { Environment.Exit(SelfTest.ListDevices()); return; }
+        if (args.Contains("--check-settings"))
+        {
+            // `--check-settings [file]`: can PrismLight read this settings file? Writes the answer to check-settings.txt.
+            int ai = Array.IndexOf(args, "--check-settings");
+            string file = ai + 1 < args.Length ? args[ai + 1] : Path.Combine(Settings.Folder, "settings.json");
+            var st = Settings.Load(file, strict: args.Contains("--strict"));
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "check-settings.txt"), Settings.LoadError == null
+                ? $"OK: effect={st.Effect}, sections={st.Sections.Count} ({string.Join(", ", st.Sections.Select(x => x.Name + (x.Schedule.Enabled ? " [scheduled]" : "")))}), hue groups={st.HueGroups.Count}, paired={st.HueAppKey != ""}, location={st.LocationName}"
+                : "FAILED: " + Settings.LoadError);
+            Environment.Exit(Settings.LoadError == null ? 0 : 1); return;
+        }
         if (args.Contains("--scenes-preview")) { Environment.Exit(SelfTest.ScenesPreview()); return; }
+        if (args.Contains("--suntest"))
+        {
+            var d = new DateTime(2026, 12, 5);
+            var sc = new Schedule { Enabled = true, OnMode = "sunset", OffMode = "time", OffTime = "00:00" };
+            var lines = new List<string>();
+            foreach (var t in new[] { "2026-12-05 15:00", "2026-12-05 17:00", "2026-12-05 23:59", "2026-12-06 00:01", "2026-12-06 06:00",
+                                      "2026-10-15 20:00", "2026-12-31 20:00", "2026-08-10 20:00", "2026-07-04 21:00" })
+            {
+                var now = DateTime.Parse(t, System.Globalization.CultureInfo.InvariantCulture);
+                var st = Scheduler.Evaluate(sc, "Forest", 34.05, -118.24, now);
+                lines.Add($"{t}  on={st.On,-5}  effect={st.Effect ?? "(own: Forest)",-16} {st.Status}");
+            }
+            File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "schedtest.txt"), lines);
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "suntest.txt"),
+                $"LA {d:MMM d}: sunrise {Scheduler.Sun(d, 34.05, -118.24, false):h:mm tt}, sunset {Scheduler.Sun(d, 34.05, -118.24, true):h:mm tt}" + Environment.NewLine +
+                $"Seattle Jun 21: sunrise {Scheduler.Sun(new DateTime(2026, 6, 21), 47.61, -122.33, false):h:mm tt}, sunset {Scheduler.Sun(new DateTime(2026, 6, 21), 47.61, -122.33, true):h:mm tt}");
+            return;
+        }
         if (args.Contains("--identify"))
         {
             int n = args.SkipWhile(a => a != "--identify").Skip(1).Select(a => int.TryParse(a, out var v) ? v : 0).FirstOrDefault();

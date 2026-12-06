@@ -97,14 +97,20 @@ sealed class ChristmasEffect : Effect
         // dip briefly between programs so the switch is clean
         float edge = (float)Math.Clamp(Math.Min(inProg, ProgramLength - inProg) / 1.2, 0.15, 1);
         float decay = (float)Math.Exp(-f.Dt * 4);
+        // every bulb keeps changing colour: one step along the six colours every ~4 s, dimming briefly as it switches
+        const double ColourStep = 4.0;
+        double cs = f.T / ColourStep;
+        int shift = (int)Math.Floor(cs);
+        double cf = Frac(cs) * ColourStep;                       // seconds into this colour
+        float swapDim = (float)(cf < 0.5 ? 0.25 + 1.5 * cf : 1); // quick dim-up after each change
         for (int i = 0; i < o.Length; i++)
         {
-            int colour = Slot(l[i], i) % Bulbs.Length; // consecutive bulbs always differ, and every colour appears
-            float level = 1;
+            int colour = (Slot(l[i], i) + shift) % Bulbs.Length; // consecutive bulbs always differ, and every colour appears
+            float level = program == 1 ? 1 : swapDim;
             switch (program)
             {
                 case 0: // Steady with a gentle twinkle
-                    level = (float)(0.75 + 0.25 * Noise.Get(f.T * 0.9 + i * 3.7, 2.1));
+                    level *= (float)(0.75 + 0.25 * Noise.Get(f.T * 0.9 + i * 3.7, 2.1));
                     break;
                 case 1: // Chase: colours step along the string, dimming between steps
                     double step = inProg * 0.45;
@@ -113,14 +119,14 @@ sealed class ChristmasEffect : Effect
                     level = (float)(fr < 0.2 ? 0.2 + 4 * fr * 0.8 : 1);
                     break;
                 case 2: // Glow: whole string breathes
-                    level = (float)(0.25 + 0.75 * (0.5 - 0.5 * Math.Cos(inProg * 0.9)));
+                    level *= (float)(0.25 + 0.75 * (0.5 - 0.5 * Math.Cos(inProg * 0.9)));
                     break;
                 case 3: // Sparkle: bulbs flash bright in their own colour now and then
                     if (f.Rng.NextDouble() < f.Dt * 0.35) _sp[i] = 1;
                     break;
                 case 4: // Twinkle: bulbs fade out and back in, each on its own rhythm
                     double tw = Noise.Get(inProg * 0.7 + i * 5.3, 7.7);
-                    level = (float)Math.Clamp((tw - 0.25) * 2.2, 0.05, 1);
+                    level *= (float)Math.Clamp((tw - 0.25) * 2.2, 0.05, 1);
                     break;
             }
             _sp[i] *= decay;

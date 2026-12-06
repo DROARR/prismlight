@@ -28,6 +28,7 @@ public sealed class Section : ILook
     public int Color2 { get; set; } = unchecked((int)0xFF8A2BE2);
     public bool ReverseDirection { get; set; }
     public bool RepeatPerDevice { get; set; } = true;
+    public Schedule Schedule { get; set; } = new();
 }
 
 public sealed class Settings : ILook
@@ -51,6 +52,10 @@ public sealed class Settings : ILook
     public Dictionary<string, int> ZoneSizes { get; set; } = new();
     /// <summary>Extra sections, each run separately. Devices not in any of them belong to the Main section.</summary>
     public List<Section> Sections { get; set; } = new();
+    /// <summary>Location for sunset/sunrise schedules (picked from a built-in city list or typed; never sent anywhere).</summary>
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
+    public string LocationName { get; set; } = "";
 
     /// <summary>Main (index 0) followed by the extra sections.</summary>
     public IEnumerable<ILook> AllLooks() { yield return this; foreach (var s in Sections) yield return s; }
@@ -79,16 +84,35 @@ public sealed class Settings : ILook
     static string FilePath => Path.Combine(Folder, "settings.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
-    public static Settings Load()
+    /// <summary>Why the last Load fell back to defaults (null when it read fine).</summary>
+    public static string? LoadError { get; private set; }
+
+    public static Settings Load() => Load(FilePath);
+
+    public static Settings Load(string path, bool strict = false)
     {
+        LoadError = null;
+        if (!File.Exists(path)) return new Settings();
         try
         {
-            if (File.Exists(FilePath))
-                return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new Settings();
+            return JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), strict ? Strict : Read) ?? throw new JsonException("file is empty");
         }
-        catch { /* corrupt file: fall back to defaults */ }
-        return new Settings();
+        catch (Exception ex)
+        {
+            // Never lose settings: keep the unreadable file aside before defaults are used (and later saved).
+            LoadError = ex.Message;
+            if (!strict) try { File.Copy(path, path + ".unreadable-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), overwrite: false); } catch { }
+            return new Settings();
+        }
     }
+
+    static readonly JsonSerializerOptions Strict = new();
+    // tolerant reading: hand-edited files may use different capitalisation, numbers as strings or trailing commas
+    static readonly JsonSerializerOptions Read = new()
+    {
+        PropertyNameCaseInsensitive = true, AllowTrailingCommas = true, ReadCommentHandling = JsonCommentHandling.Skip,
+        NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString,
+    };
 
     public void Save()
     {

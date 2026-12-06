@@ -28,6 +28,8 @@ sealed class MainForm : Form
     ILook L => _s.LookAt(_sec);
     readonly ComboBox _section = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230, FlatStyle = FlatStyle.Flat };
     readonly ComboBox _devSection = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, FlatStyle = FlatStyle.Flat };
+    readonly Label _schedStatus = new() { AutoSize = true, ForeColor = Accent, Margin = new Padding(8, 9, 3, 3) };
+    Button? _schedBtn;
     string SectionName(int i) => i <= 0 ? "Main" : _s.Sections[i - 1].Name;
     // devices page
     readonly CheckedListBox _devices = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
@@ -62,7 +64,12 @@ sealed class MainForm : Form
 
         _engine.DevicesChanged += () => { if (IsHandleCreated) BeginInvoke(RefreshDevices); };
         var t = new System.Windows.Forms.Timer { Interval = 33 };
-        t.Tick += (_, _) => { _preview.Invalidate(); _status.Text = _engine.Status; _hueStatus.Text = _engine.HueStatus; };
+        t.Tick += (_, _) =>
+        {
+            _preview.Invalidate(); _status.Text = _engine.Status; _hueStatus.Text = _engine.HueStatus;
+            _schedStatus.Text = _engine.SectionStatus(_sec);
+            if (_schedBtn != null) _schedBtn.Enabled = _sec > 0;
+        };
         t.Start();
         FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
         RefreshSectionLists();
@@ -115,7 +122,7 @@ sealed class MainForm : Form
         _repeat.CheckedChanged += (_, _) => { if (!_syncing) { L.RepeatPerDevice = _repeat.Checked; _changed(); } };
 
         // section bar: every control on this tab edits the chosen section
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(0, 0, 0, 6) };
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(0, 0, 0, 6) };
         bar.Controls.Add(new Label { Text = "Section:", AutoSize = true, Margin = new Padding(3, 8, 3, 3), Font = new Font("Segoe UI Semibold", 10f) });
         _section.BackColor = Panel2; _section.ForeColor = Fg;
         _section.SelectedIndexChanged += (_, _) => { if (_syncing) return; _sec = _section.SelectedIndex; SyncFromSettings(); };
@@ -123,6 +130,9 @@ sealed class MainForm : Form
         bar.Controls.Add(Btn("+ New section", (_, _) => NewSection()));
         bar.Controls.Add(Btn("Rename", (_, _) => RenameSection()));
         bar.Controls.Add(Btn("Delete", (_, _) => DeleteSection()));
+        _schedBtn = Btn("Schedule…", (_, _) => EditSchedule());
+        bar.Controls.Add(_schedBtn);
+        bar.Controls.Add(_schedStatus);
 
         page.Controls.Add(right); page.Controls.Add(_effects); page.Controls.Add(bar);
         return page;
@@ -169,6 +179,103 @@ sealed class MainForm : Form
         _s.Sections.RemoveAt(_sec - 1);
         _sec = 0;
         _changed(); RefreshSectionLists(); SyncFromSettings(); RefreshDevices();
+    }
+
+    /// <summary>Schedule editor for the selected (non-Main) section: on/off times and effect by date.</summary>
+    void EditSchedule()
+    {
+        if (_sec == 0) return;
+        var sec = _s.Sections[_sec - 1];
+        var sc = sec.Schedule;
+        using var dlg = new Form
+        {
+            Text = $"Schedule · {sec.Name}", BackColor = Bg, ForeColor = Fg, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(14)
+        };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        dlg.Controls.Add(flow);
+        Control Row(params Control[] cs) { var r = new FlowLayoutPanel { AutoSize = true, WrapContents = false }; r.Controls.AddRange(cs); return r; }
+        Label Lbl(string t, int w = 0) => new() { Text = t, AutoSize = w == 0, Width = w, Margin = new Padding(3, 7, 3, 3) };
+        ComboBox Combo(params string[] items) { var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, BackColor = Panel2, ForeColor = Fg, FlatStyle = FlatStyle.Flat }; c.Items.AddRange(items); return c; }
+        DateTimePicker Time(string hhmm)
+        {
+            var p = new DateTimePicker { Format = DateTimePickerFormat.Time, ShowUpDown = true, Width = 110 };
+            p.Value = DateTime.Today + (TimeSpan.TryParse(hhmm, out var t) ? t : TimeSpan.FromHours(17));
+            return p;
+        }
+        NumericUpDown Offset(int v) => new() { Minimum = -180, Maximum = 180, Value = Math.Clamp(v, -180, 180), Width = 60, BackColor = Panel2, ForeColor = Fg };
+
+        var enabled = Check("Turn this section on and off on a schedule"); enabled.Checked = sc.Enabled; flow.Controls.Add(enabled);
+
+        var onMode = Combo("At sunset", "At a set time"); onMode.SelectedIndex = sc.OnMode == "sunset" ? 0 : 1;
+        var onTime = Time(sc.OnTime); var onOff = Offset(sc.OnOffsetMinutes);
+        flow.Controls.Add(Row(Lbl("On:", 40), onMode, onTime, Lbl("offset (min)"), onOff));
+        var offMode = Combo("At a set time", "At sunrise"); offMode.SelectedIndex = sc.OffMode == "sunrise" ? 1 : 0;
+        var offTime = Time(sc.OffTime); var offOff = Offset(sc.OffOffsetMinutes);
+        flow.Controls.Add(Row(Lbl("Off:", 40), offMode, offTime, Lbl("offset (min)"), offOff));
+        void SyncTimes() { onTime.Enabled = onMode.SelectedIndex == 1; offTime.Enabled = offMode.SelectedIndex == 0; }
+        onMode.SelectedIndexChanged += (_, _) => SyncTimes(); offMode.SelectedIndexChanged += (_, _) => SyncTimes(); SyncTimes();
+        flow.Controls.Add(new Label { AutoSize = true, ForeColor = Dim, MaximumSize = new Size(560, 0),
+            Text = "Offset moves the time, e.g. -15 = 15 minutes before sunset. When the section turns off, its lights switch off once " +
+                   "and are then left alone, so your Hue app and automations work normally until it turns back on." });
+
+        // location for sunset / sunrise (never sent anywhere)
+        flow.Controls.Add(Header("Location (for sunset and sunrise)"));
+        var city = Combo(new[] { "(choose nearest city)" }.Concat(Cities.All.Select(c => c.Name)).ToArray()); city.Width = 230;
+        var lat = new TextBox { Width = 80, BackColor = Panel2, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle, Text = _s.Latitude?.ToString("0.###") ?? "" };
+        var lon = new TextBox { Width = 80, BackColor = Panel2, ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle, Text = _s.Longitude?.ToString("0.###") ?? "" };
+        int ci = Array.FindIndex(Cities.All, c => c.Name == _s.LocationName); city.SelectedIndex = ci + 1;
+        city.SelectedIndexChanged += (_, _) =>
+        {
+            if (city.SelectedIndex <= 0) return;
+            var c = Cities.All[city.SelectedIndex - 1];
+            lat.Text = c.Lat.ToString("0.###"); lon.Text = c.Lon.ToString("0.###");
+        };
+        flow.Controls.Add(Row(city, Lbl("lat"), lat, Lbl("lon"), lon));
+        var sunInfo = new Label { AutoSize = true, ForeColor = Accent };
+        void ShowSun()
+        {
+            if (double.TryParse(lat.Text, out var la) && double.TryParse(lon.Text, out var lo))
+                sunInfo.Text = $"Today: sunset {Scheduler.Sun(DateTime.Today, la, lo, true):h:mm tt}, sunrise tomorrow {Scheduler.Sun(DateTime.Today.AddDays(1), la, lo, false):h:mm tt}";
+            else sunInfo.Text = "Pick a city or type latitude/longitude to use sunset and sunrise.";
+        }
+        lat.TextChanged += (_, _) => ShowSun(); lon.TextChanged += (_, _) => ShowSun(); ShowSun();
+        flow.Controls.Add(sunInfo);
+
+        // effect by date
+        flow.Controls.Add(Header("Effect by date"));
+        var seasons = Check("Switch effect by date (first matching row wins; other dates use the section's own effect)");
+        seasons.Checked = sc.SeasonsEnabled; flow.Controls.Add(seasons);
+        var grid = new DataGridView
+        {
+            Width = 560, Height = 200, BackgroundColor = Panel2, ForeColor = Color.Black, AllowUserToAddRows = true, AllowUserToDeleteRows = true,
+            RowHeadersWidth = 24, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BorderStyle = BorderStyle.None
+        };
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "From (MM-DD)", FillWeight = 25 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "To (MM-DD)", FillWeight = 25 });
+        var fxCol = new DataGridViewComboBoxColumn { HeaderText = "Effect", FillWeight = 50, FlatStyle = FlatStyle.Flat };
+        fxCol.Items.AddRange(EffectRegistry.All.Select(e => (object)e.Name).ToArray());
+        grid.Columns.Add(fxCol);
+        foreach (var r in sc.Seasons) grid.Rows.Add(r.From, r.To, EffectRegistry.All.Any(e => e.Name == r.Effect) ? r.Effect : null);
+        flow.Controls.Add(grid);
+
+        var ok = Btn("Save", (_, _) => dlg.DialogResult = DialogResult.OK);
+        flow.Controls.Add(ok);
+        dlg.AcceptButton = ok;
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        sc.Enabled = enabled.Checked;
+        sc.OnMode = onMode.SelectedIndex == 0 ? "sunset" : "time"; sc.OnTime = onTime.Value.ToString("HH:mm"); sc.OnOffsetMinutes = (int)onOff.Value;
+        sc.OffMode = offMode.SelectedIndex == 1 ? "sunrise" : "time"; sc.OffTime = offTime.Value.ToString("HH:mm"); sc.OffOffsetMinutes = (int)offOff.Value;
+        sc.SeasonsEnabled = seasons.Checked;
+        sc.Seasons = grid.Rows.Cast<DataGridViewRow>().Where(r => !r.IsNewRow && r.Cells[0].Value is string && r.Cells[2].Value is string)
+            .Select(r => new SeasonRule { From = ((string)r.Cells[0].Value).Trim(), To = ((string?)r.Cells[1].Value ?? (string)r.Cells[0].Value).Trim(), Effect = (string)r.Cells[2].Value })
+            .ToList();
+        if (double.TryParse(lat.Text, out var la2) && double.TryParse(lon.Text, out var lo2)) { _s.Latitude = la2; _s.Longitude = lo2; }
+        _s.LocationName = city.SelectedIndex > 0 ? Cities.All[city.SelectedIndex - 1].Name : "";
+        _changed();
+        _engine.RecheckSchedules();
     }
 
     string? Prompt(string title, string text, string value)

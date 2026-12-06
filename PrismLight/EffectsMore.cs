@@ -208,9 +208,14 @@ sealed class HolidayEffect : Effect
     {
         for (int i = 0; i < o.Length; i++)
         {
-            var bulb = Bulbs[(int)(Hash(i, l[i].Order) * Bulbs.Length) % Bulbs.Length];
+            // each bulb changes to another colour every few seconds (its own timing), dimming as it switches
+            double period = 4 + Hash(i, 99) * 3, ph = f.T / period + Hash(i, 7);
+            int step = (int)Math.Floor(ph);
+            var bulb = Bulbs[(int)(Hash(i + step * 131, l[i].Order) * Bulbs.Length) % Bulbs.Length];
+            double into = Frac(ph) * period;
+            float swapDim = (float)(into < 0.5 ? 0.2 + 1.6 * into : 1);
             double tw = Noise.Get(f.T * 0.8 + i * 3.1, l[i].Order * 7.7);
-            o[i] = bulb * (float)(0.25 + 0.75 * tw * tw);
+            o[i] = bulb * (float)((0.35 + 0.65 * tw * tw) * swapDim);
         }
     }
 }

@@ -33,6 +33,15 @@ Run different effects on different groups of lights at the same time, for exampl
 
 Anything not assigned to a section stays in **Main**. The tray menu gets a submenu per section, and the command line takes `--section NAME`, for example `PrismLight.exe --section Outside --effect Halloween`. A Hue light can only be in one section; if it's in several ticked groups, the first group in the device order wins.
 
+### Schedules
+
+Pick a section on the Effects tab (anything except Main) and click **Schedule…**:
+
+- **On:** at sunset (with an offset in minutes) or at a set time.
+- **Off:** at a set time or at sunrise. When a section turns off, its lights switch off once and are then left alone, so your Hue app and automations work normally until it turns back on.
+- **Effect by date:** for example Halloween in October, Christmas from Nov 25 to Jan 6, New Year's, Valentine's, St. Patrick's and Fourth of July. On other dates the section uses its own effect.
+
+Sunset times are calculated on your PC from a city you pick in a built-in list (or coordinates you type). Your location is never sent anywhere.
 ## Setup
 
 1. **Stop vendor lighting apps from fighting over the LEDs.** Disable or uninstall the lighting parts of Armoury Crate, NZXT CAM, iCUE, Mystic Light, RGB Fusion and similar apps. In Windows Settings, go to Personalization, then **Dynamic Lighting**, and turn off "Use Dynamic Lighting on my devices".
