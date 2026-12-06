@@ -21,9 +21,27 @@ Every effect has speed, brightness, two colours and a reverse option. You can al
 ## Setup
 
 1. **Stop vendor lighting apps from fighting over the LEDs.** Disable or uninstall the lighting parts of Armoury Crate, NZXT CAM, iCUE, Mystic Light, RGB Fusion and similar apps. In Windows Settings, go to Personalization, then **Dynamic Lighting**, and turn off "Use Dynamic Lighting on my devices".
-2. **Install OpenRGB** from https://openrgb.org. Run it as administrator once (RAM and GPU control need SMBus access) and confirm your devices show up.
-3. **Run `PrismLight.exe`.** On the **Settings** tab, browse to `OpenRGB.exe`. PrismLight then starts OpenRGB as a hidden background server automatically. You can tick "Start PrismLight with Windows".
-4. On the **Devices** tab, untick devices you don't want controlled, and use ▲/▼ to set the order effects travel in, for example RAM → motherboard → GPU → AIO → fans → keyboard → mouse.
+2. **Install OpenRGB** from https://openrgb.org. Run it as administrator once and confirm your devices show up. RAM lighting also needs the free PawnIO driver: `winget install namazso.PawnIO`.
+3. **Run `PrismLight.exe`.** On the **Settings** tab, tick "Start PrismLight with Windows". Then either:
+   - browse to `OpenRGB.exe`, and PrismLight starts it as a hidden background server (without admin rights, so no RAM), or
+   - run `tools/install-startup-task.ps1` once as administrator. It creates a sign-in task that starts OpenRGB **as administrator** (RAM works) and stops Armoury Crate's lighting services, with no UAC prompt at each sign-in.
+4. On the **Devices** tab, untick devices you don't want controlled, and use ▲/▼ to set the order effects travel in, for example RAM → motherboard → GPU → fans → keyboard → mouse.
+5. **Lights on motherboard ARGB headers** show as 0 LEDs until you set a size. Run `PrismLight.exe --identify` to light each header in its own colour and see which one a light is on, then enter its LED count on the Devices tab under **LED counts…**. PrismLight remembers these and re-applies them every time it connects.
+
+### Notes
+
+- **Windows Dynamic Lighting keyboards** (HID LampArray, such as ROG keyboards on the Omni receiver) fall back to their own built-in effect whenever Windows or the keyboard resets. PrismLight takes them back on connect and every 15 seconds. Dynamic Lighting must be **off** in Windows Settings.
+- **NZXT Kraken with an LCD:** keep NZXT CAM running for the pump and stats screen. If CAM and PrismLight fight over the NZXT RGB & Fan Controller, untick it in PrismLight.
+
+## Command line
+
+The running instance can be controlled from scripts, hotkeys or a Stream Deck:
+
+```
+PrismLight.exe --effect "Aurora" --brightness 60 --speed 40 --color1 FF0000 --color2 0000FF --show
+```
+
+Effect names can be shortened, for example `--effect rain` for Rainbow Wave. Other options: `--devices` writes the devices OpenRGB detects to `devices.txt`, `--identify [n]` runs the header colour test, and `--selftest` checks every effect.
 
 ## Philips Hue
 
@@ -32,7 +50,7 @@ Every effect has speed, brightness, two colours and a reverse option. You can al
 
 ## Tested with
 
-ASUS ROG motherboard (Aura USB), Gigabyte RTX 50-series GPU, NZXT Kraken + NZXT RGB & Fan Controller, G.Skill Trident Z5 RAM, ROG Keris mouse and ROG keyboard. Whether a given device works depends on OpenRGB. Newer GPUs and keyboards may need OpenRGB's experimental build.
+ASUS ROG Strix X870-A (Aura USB, including an ARGB header), Gigabyte AORUS RTX 5090 Master Ice, NZXT RGB & Fan Controller, G.Skill Trident Z5 RAM (via PawnIO), ROG keyboard on the Omni receiver (LampArray), ROG Keris Wireless AimPoint mouse and Sony DualSense. The NZXT Kraken 2023 wasn't detected by OpenRGB in this setup. Whether a given device works depends on OpenRGB; newer GPUs and keyboards may need OpenRGB's experimental build.
 
 ## Build
 
