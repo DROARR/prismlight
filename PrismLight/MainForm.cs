@@ -1,0 +1,360 @@
+namespace PrismLight;
+
+/// <summary>Control window. Closing it just hides it — PrismLight keeps running in the tray.</summary>
+sealed class MainForm : Form
+{
+    static readonly Color Bg = Color.FromArgb(22, 22, 28), Panel2 = Color.FromArgb(32, 32, 40),
+        Fg = Color.FromArgb(230, 230, 238), Dim = Color.FromArgb(150, 150, 165), Accent = Color.FromArgb(0, 170, 255);
+
+    readonly Settings _s;
+    readonly Engine _engine;
+    readonly Action _changed;
+    bool _syncing;
+
+    readonly PreviewPanel _preview;
+    readonly Label _status = new() { AutoSize = false, Dock = DockStyle.Bottom, Height = 26, ForeColor = Dim, Padding = new Padding(10, 5, 0, 0) };
+    readonly Panel _pages = new() { Dock = DockStyle.Fill };
+    readonly FlowLayoutPanel _tabs = new() { Dock = DockStyle.Top, Height = 40, Padding = new Padding(8, 6, 0, 0), BackColor = Bg };
+    readonly List<(Button btn, Control page)> _tabList = new();
+
+    // effects page
+    readonly ListView _effects = new() { View = View.Details, HeaderStyle = ColumnHeaderStyle.None, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Left, Width = 250, BorderStyle = BorderStyle.None };
+    readonly TrackBar _speed = Slider(1, 100), _bright = Slider(0, 100);
+    readonly Button _c1 = new(), _c2 = new();
+    readonly CheckBox _reverse = Check("Reverse direction");
+    // devices page
+    readonly CheckedListBox _devices = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+    // hue page
+    readonly TextBox _hueIp = new() { Width = 160 };
+    readonly CheckedListBox _hueLights = new() { Height = 150, Width = 420, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+    readonly CheckBox _hueOn = Check("Send PrismLight effects to the checked Hue lights");
+    readonly Label _hueMsg = new() { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Dim };
+    // settings page
+    readonly TextBox _orgbPath = new() { Width = 360 };
+    readonly NumericUpDown _fps = new() { Minimum = 5, Maximum = 60, Width = 60 };
+    readonly CheckBox _startup = Check("Start PrismLight with Windows (in the tray)");
+
+    public MainForm(Settings s, Engine engine, Action changed)
+    {
+        _s = s; _engine = engine; _changed = changed;
+        Text = "PrismLight"; Icon = AppIcon.Create();
+        ClientSize = new Size(820, 700); MinimumSize = new Size(700, 560);
+        BackColor = Bg; ForeColor = Fg; Font = new Font("Segoe UI", 9.5f);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        _preview = new PreviewPanel(engine) { Dock = DockStyle.Top, Height = 172 };
+        Controls.Add(_pages); Controls.Add(_tabs); Controls.Add(_preview); Controls.Add(_status);
+
+        AddTab("Effects", BuildEffectsPage());
+        AddTab("Devices", BuildDevicesPage());
+        AddTab("Philips Hue", BuildHuePage());
+        AddTab("Settings", BuildSettingsPage());
+        SelectTab(0);
+
+        _engine.DevicesChanged += () => { if (IsHandleCreated) BeginInvoke(RefreshDevices); };
+        var t = new System.Windows.Forms.Timer { Interval = 33 };
+        t.Tick += (_, _) => { _preview.Invalidate(); _status.Text = _engine.Status; };
+        t.Start();
+        FormClosing += (_, e) => { if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); } };
+        SyncFromSettings();
+        RefreshDevices();
+    }
+
+    // ───────── pages ─────────
+
+    Control BuildEffectsPage()
+    {
+        var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10) };
+        _effects.BackColor = Panel2; _effects.ForeColor = Fg;
+        _effects.Columns.Add("", 210);
+        foreach (var grp in EffectRegistry.All.GroupBy(e => e.Category).OrderBy(g => Array.IndexOf(EffectRegistry.CategoryOrder, g.Key)))
+        {
+            var g = new ListViewGroup(grp.Key, grp.Key);
+            _effects.Groups.Add(g);
+            foreach (var (name, _) in grp) _effects.Items.Add(new ListViewItem(name, g) { Name = name });
+        }
+        _effects.SelectedIndexChanged += (_, _) =>
+        {
+            if (_syncing || _effects.SelectedItems.Count == 0) return;
+            _s.Effect = _effects.SelectedItems[0].Text; _changed();
+        };
+
+        var right = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(20, 0, 0, 0), AutoScroll = true };
+        right.Controls.Add(Header("Speed")); right.Controls.Add(_speed);
+        right.Controls.Add(Header("Brightness")); right.Controls.Add(_bright);
+        right.Controls.Add(Header("Colours (used by Static, Gradient, Breathing, Comet, Color Wave, Lava Lamp, Starfield…)"));
+        var colors = new FlowLayoutPanel { AutoSize = true };
+        StyleColorButton(_c1, "Colour 1"); StyleColorButton(_c2, "Colour 2");
+        var swap = Btn("⇄ Swap", (_, _) => { (_s.Color1, _s.Color2) = (_s.Color2, _s.Color1); SyncFromSettings(); _changed(); });
+        colors.Controls.AddRange(new Control[] { _c1, _c2, swap });
+        right.Controls.Add(colors);
+        right.Controls.Add(_reverse);
+        right.Controls.Add(new Label
+        {
+            AutoSize = true, MaximumSize = new Size(480, 0), ForeColor = Dim, Margin = new Padding(3, 16, 3, 3),
+            Text = "Flowing effects travel across your devices in the order set on the Devices tab.\n" +
+                   "Music effects react to whatever your PC is playing. Screen Ambient follows the colours on your monitor, " +
+                   "so it matches what Philips Hue Sync does with your room lights."
+        });
+
+        _speed.ValueChanged += (_, _) => { if (!_syncing) { _s.Speed = _speed.Value; _changed(); } };
+        _bright.ValueChanged += (_, _) => { if (!_syncing) { _s.Brightness = _bright.Value; _changed(); } };
+        _c1.Click += (_, _) => PickColor(true); _c2.Click += (_, _) => PickColor(false);
+        _reverse.CheckedChanged += (_, _) => { if (!_syncing) { _s.ReverseDirection = _reverse.Checked; _changed(); } };
+
+        page.Controls.Add(right); page.Controls.Add(_effects);
+        return page;
+    }
+
+    Control BuildDevicesPage()
+    {
+        var page = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10) };
+        _devices.BackColor = Panel2; _devices.ForeColor = Fg;
+        var side = new FlowLayoutPanel { Dock = DockStyle.Right, Width = 150, FlowDirection = FlowDirection.TopDown, Padding = new Padding(10, 0, 0, 0) };
+        side.Controls.Add(Btn("▲ Move up", (_, _) => MoveDevice(-1)));
+        side.Controls.Add(Btn("▼ Move down", (_, _) => MoveDevice(1)));
+        side.Controls.Add(Btn("⟳ Rescan", (_, _) => _engine.Rescan()));
+        var info = new Label
+        {
+            Dock = DockStyle.Top, Height = 44, ForeColor = Dim,
+            Text = "Tick the devices PrismLight should control. Unticked devices are left alone.\nOrder = the path flowing effects take (e.g. RAM → motherboard → GPU → AIO → case fans → keyboard → mouse)."
+        };
+        _devices.ItemCheck += (_, e) =>
+        {
+            if (_syncing) return;
+            var key = ((DeviceItem)_devices.Items[e.Index]).Entry.Key;
+            _s.DisabledDevices.Remove(key);
+            if (e.NewValue == CheckState.Unchecked) _s.DisabledDevices.Add(key);
+            _changed();
+        };
+        page.Controls.Add(_devices); page.Controls.Add(side); page.Controls.Add(info);
+        return page;
+    }
+
+    Control BuildHuePage()
+    {
+        var page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(16), AutoScroll = true };
+        page.Controls.Add(new Label
+        {
+            AutoSize = true, MaximumSize = new Size(640, 0), ForeColor = Dim,
+            Text = "Two ways to sync with Hue:\n" +
+                   "1) Keep using the Hue Sync app for your Hue lights, and pick the \"Screen Ambient (Hue Sync match)\" effect here — " +
+                   "your PC lights then follow the same screen colours as your Hue lights.\n" +
+                   "2) Let PrismLight drive the Hue lights too, so every effect (rainbow, music, fire…) runs on PC and room lights together. " +
+                   "Stop syncing in the Hue Sync app first — while it syncs it takes over those lights."
+        });
+        page.Controls.Add(Header("Hue Bridge"));
+        var row = new FlowLayoutPanel { AutoSize = true };
+        _hueIp.BackColor = Panel2; _hueIp.ForeColor = Fg; _hueIp.BorderStyle = BorderStyle.FixedSingle;
+        row.Controls.Add(new Label { Text = "Bridge IP:", AutoSize = true, Margin = new Padding(3, 7, 3, 3) });
+        row.Controls.Add(_hueIp);
+        row.Controls.Add(Btn("Find bridge", async (_, _) =>
+        {
+            _hueMsg.Text = "Searching…";
+            var ips = await HueOutput.DiscoverAsync();
+            if (ips.Count > 0) { _hueIp.Text = ips[0]; _s.HueBridgeIp = ips[0]; _changed(); _hueMsg.Text = "Found bridge at " + ips[0] + ". Now press the round button on the bridge, then click Pair."; }
+            else _hueMsg.Text = "No bridge found automatically. Type its IP (shown in the Hue app → Settings → Bridges).";
+        }));
+        row.Controls.Add(Btn("Pair", async (_, _) =>
+        {
+            _s.HueBridgeIp = _hueIp.Text.Trim();
+            try
+            {
+                _s.HueAppKey = await HueOutput.PairAsync(_s.HueBridgeIp);
+                _changed(); _hueMsg.Text = "Paired! Choose which lights to include below.";
+                await LoadHueLights();
+            }
+            catch (Exception ex) { _hueMsg.Text = "Pairing failed: " + ex.Message + " — press the bridge button, then click Pair within 30 seconds."; }
+        }));
+        page.Controls.Add(row);
+        page.Controls.Add(_hueMsg);
+        page.Controls.Add(Header("Lights (in left → right order)"));
+        _hueLights.BackColor = Panel2; _hueLights.ForeColor = Fg;
+        _hueLights.ItemCheck += (_, _) => BeginInvoke(() =>
+        {
+            if (_syncing) return;
+            _s.HueLights = _hueLights.CheckedItems.Cast<HueItem>().Select(h => h.Id).ToList(); _changed();
+        });
+        page.Controls.Add(_hueLights);
+        page.Controls.Add(Btn("Reload lights", async (_, _) => await LoadHueLights()));
+        _hueOn.CheckedChanged += (_, _) => { if (!_syncing) { _s.HueEnabled = _hueOn.Checked; _changed(); } };
+        page.Controls.Add(_hueOn);
+        if (_s.HueAppKey != "") _ = LoadHueLights();
+        return page;
+    }
+
+    async Task LoadHueLights()
+    {
+        if (_s.HueAppKey == "" || _s.HueBridgeIp == "") return;
+        try
+        {
+            var lights = await HueOutput.ListLightsAsync(_s.HueBridgeIp, _s.HueAppKey);
+            _syncing = true;
+            _hueLights.Items.Clear();
+            foreach (var (id, name) in lights) _hueLights.Items.Add(new HueItem(id, name), _s.HueLights.Contains(id));
+            _syncing = false;
+            if (lights.Count == 0) _hueMsg.Text = "No colour Hue lights found on that bridge.";
+        }
+        catch (Exception ex) { _syncing = false; _hueMsg.Text = "Couldn't reach the bridge: " + ex.Message; }
+    }
+
+    Control BuildSettingsPage()
+    {
+        var page = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(16) };
+        page.Controls.Add(Header("OpenRGB (the hardware layer PrismLight talks to)"));
+        var row = new FlowLayoutPanel { AutoSize = true };
+        _orgbPath.BackColor = Panel2; _orgbPath.ForeColor = Fg; _orgbPath.BorderStyle = BorderStyle.FixedSingle;
+        _orgbPath.TextChanged += (_, _) => { if (!_syncing) { _s.OpenRgbExePath = _orgbPath.Text.Trim(); _changed(); } };
+        row.Controls.Add(_orgbPath);
+        row.Controls.Add(Btn("Browse…", (_, _) =>
+        {
+            using var dlg = new OpenFileDialog { Filter = "OpenRGB.exe|OpenRGB.exe", Title = "Find OpenRGB.exe" };
+            if (dlg.ShowDialog(this) == DialogResult.OK) _orgbPath.Text = dlg.FileName;
+        }));
+        page.Controls.Add(row);
+        page.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(620, 0), ForeColor = Dim, Text = "If set, PrismLight starts OpenRGB as a hidden background server automatically, so you never need to open OpenRGB's own window." });
+        page.Controls.Add(Header("Frame rate (lower = lighter on USB/CPU)"));
+        _fps.BackColor = Panel2; _fps.ForeColor = Fg;
+        _fps.ValueChanged += (_, _) => { if (!_syncing) { _s.Fps = (int)_fps.Value; _changed(); } };
+        page.Controls.Add(_fps);
+        page.Controls.Add(Header("Startup"));
+        _startup.Checked = Startup.Enabled;
+        _startup.CheckedChanged += (_, _) => Startup.Enabled = _startup.Checked;
+        page.Controls.Add(_startup);
+        return page;
+    }
+
+    // ───────── sync / helpers ─────────
+
+    public void SyncFromSettings()
+    {
+        if (InvokeRequired) { BeginInvoke(SyncFromSettings); return; }
+        _syncing = true;
+        foreach (ListViewItem it in _effects.Items) it.Selected = it.Text == _s.Effect;
+        _speed.Value = Math.Clamp(_s.Speed, 1, 100);
+        _bright.Value = Math.Clamp(_s.Brightness, 0, 100);
+        _c1.BackColor = Color.FromArgb(_s.Color1); _c2.BackColor = Color.FromArgb(_s.Color2);
+        _c1.ForeColor = Contrast(_c1.BackColor); _c2.ForeColor = Contrast(_c2.BackColor);
+        _reverse.Checked = _s.ReverseDirection;
+        _hueIp.Text = _s.HueBridgeIp; _hueOn.Checked = _s.HueEnabled;
+        _orgbPath.Text = _s.OpenRgbExePath; _fps.Value = Math.Clamp(_s.Fps, 5, 60);
+        _syncing = false;
+    }
+
+    void RefreshDevices()
+    {
+        _syncing = true;
+        var devs = _engine.Devices.OrderBy(d => { int o = _s.DeviceOrder.IndexOf(d.Key); return o < 0 ? 1000 + d.Index : o; }).ToList();
+        _devices.Items.Clear();
+        foreach (var d in devs) _devices.Items.Add(new DeviceItem(d), !_s.DisabledDevices.Contains(d.Key));
+        _syncing = false;
+        _s.DeviceOrder = devs.Select(d => d.Key).Union(_s.DeviceOrder).ToList(); // remember devices that are temporarily missing
+    }
+
+    void MoveDevice(int dir)
+    {
+        int i = _devices.SelectedIndex, j = i + dir;
+        if (i < 0 || j < 0 || j >= _devices.Items.Count) return;
+        _syncing = true;
+        var item = _devices.Items[i]; bool chk = _devices.GetItemChecked(i);
+        _devices.Items.RemoveAt(i); _devices.Items.Insert(j, item); _devices.SetItemChecked(j, chk);
+        _devices.SelectedIndex = j;
+        _syncing = false;
+        var visible = _devices.Items.Cast<DeviceItem>().Select(d => d.Entry.Key).ToList();
+        _s.DeviceOrder = visible.Concat(_s.DeviceOrder.Except(visible)).ToList();
+        _changed();
+    }
+
+    void PickColor(bool first)
+    {
+        using var dlg = new ColorDialog { FullOpen = true, Color = Color.FromArgb(first ? _s.Color1 : _s.Color2) };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (first) _s.Color1 = dlg.Color.ToArgb(); else _s.Color2 = dlg.Color.ToArgb();
+        SyncFromSettings(); _changed();
+    }
+
+    void AddTab(string name, Control page)
+    {
+        int idx = _tabList.Count;
+        var b = new Button { Text = name, AutoSize = true, FlatStyle = FlatStyle.Flat, Height = 30, Padding = new Padding(10, 0, 10, 0), Margin = new Padding(0, 0, 4, 0) };
+        b.FlatAppearance.BorderSize = 0;
+        b.Click += (_, _) => SelectTab(idx);
+        _tabs.Controls.Add(b);
+        page.Visible = false; page.Dock = DockStyle.Fill;
+        _pages.Controls.Add(page);
+        _tabList.Add((b, page));
+    }
+
+    void SelectTab(int idx)
+    {
+        for (int i = 0; i < _tabList.Count; i++)
+        {
+            var (b, p) = _tabList[i];
+            p.Visible = i == idx;
+            b.BackColor = i == idx ? Accent : Panel2;
+            b.ForeColor = i == idx ? Color.Black : Fg;
+        }
+    }
+
+    static TrackBar Slider(int min, int max) => new() { Minimum = min, Maximum = max, TickStyle = TickStyle.None, Width = 420 };
+    static CheckBox Check(string text) => new() { Text = text, AutoSize = true, Margin = new Padding(3, 12, 3, 3) };
+    static Label Header(string t) => new() { Text = t, AutoSize = true, MaximumSize = new Size(560, 0), Font = new Font("Segoe UI Semibold", 10f), Margin = new Padding(3, 14, 3, 4) };
+    static Button Btn(string text, EventHandler onClick)
+    {
+        var b = new Button { Text = text, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Panel2, ForeColor = Fg, Height = 30, Margin = new Padding(3) };
+        b.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 85);
+        b.Click += onClick;
+        return b;
+    }
+    static void StyleColorButton(Button b, string text)
+    {
+        b.Text = text; b.Width = 110; b.Height = 34; b.FlatStyle = FlatStyle.Flat; b.Margin = new Padding(3);
+        b.FlatAppearance.BorderColor = Color.FromArgb(70, 70, 85);
+    }
+    static Color Contrast(Color c) => c.R * 0.3 + c.G * 0.59 + c.B * 0.11 > 140 ? Color.Black : Color.White;
+
+    sealed record DeviceItem(DeviceEntry Entry) { public override string ToString() => $"{Entry.Name}   ·  {Entry.Type}, {Entry.LedCount} LEDs"; }
+    sealed record HueItem(string Id, string Name) { public override string ToString() => Name; }
+}
+
+/// <summary>Live preview of every controlled device — handy for picking effects (and testing without hardware).</summary>
+sealed class PreviewPanel : Panel
+{
+    readonly Engine _engine;
+    readonly Font _label = new("Segoe UI", 8.5f);
+    public PreviewPanel(Engine engine)
+    {
+        _engine = engine; DoubleBuffered = true; BackColor = Color.FromArgb(12, 12, 16);
+    }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var (leds, colors) = _engine.Preview;
+        var g = e.Graphics;
+        if (leds.Length == 0 || colors.Length != leds.Length)
+        {
+            TextRenderer.DrawText(g, "No devices yet — waiting for OpenRGB / Hue.", Font, ClientRectangle, Color.Gray, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            return;
+        }
+        // one horizontal row of swatches per device group
+        var groups = leds.Select((l, i) => (l, i)).GroupBy(x => x.l.Order).OrderBy(x => x.Key).ToList();
+        float rowH = Math.Min(24, (Height - 10f) / groups.Count);
+        float labelW = 0, y = 5;
+        var names = _engine.Devices.ToDictionary(d => d.Index, d => d.Name);
+        foreach (var grp in groups)
+        {
+            int dev = grp.First().l.Device;
+            string name = dev == -1 ? "Philips Hue" : dev <= -100 ? Engine.DemoNames[-100 - dev] : names.GetValueOrDefault(dev, "Device");
+            TextRenderer.DrawText(g, name, _label, new Rectangle(8, (int)y, 200, (int)rowH), Color.FromArgb(160, 160, 175), TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            labelW = 210;
+            var items = grp.ToList();
+            float w = (Width - labelW - 10f) / items.Count;
+            for (int k = 0; k < items.Count; k++)
+            {
+                var c = colors[items[k].i];
+                using var br = new SolidBrush(Color.FromArgb((int)(c.R * 255), (int)(c.G * 255), (int)(c.B * 255)));
+                g.FillRectangle(br, labelW + k * w, y + 2, Math.Max(1, w - (w > 4 ? 1 : 0)), rowH - 4);
+            }
+            y += rowH;
+        }
+    }
+}

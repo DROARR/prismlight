@@ -1,0 +1,127 @@
+using System.Drawing.Drawing2D;
+using Microsoft.Win32;
+
+namespace PrismLight;
+
+static class Program
+{
+    [STAThread]
+    static void Main(string[] args)
+    {
+        if (args.Contains("--selftest")) { Environment.Exit(SelfTest.Run()); return; }
+        using var mutex = new Mutex(true, "PrismLight.SingleInstance", out bool first);
+        if (!first) return; // already running in the tray
+        ApplicationConfiguration.Initialize();
+        Application.Run(new TrayApp(args.Contains("--minimized")));
+    }
+}
+
+sealed class TrayApp : ApplicationContext
+{
+    readonly Settings _s = Settings.Load();
+    readonly Engine _engine;
+    readonly NotifyIcon _tray;
+    readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 800 };
+    MainForm? _form;
+
+    public TrayApp(bool minimized)
+    {
+        _engine = new Engine(_s);
+        _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); _s.Save(); };
+        _tray = new NotifyIcon { Icon = AppIcon.Create(), Text = "PrismLight", Visible = true, ContextMenuStrip = new ContextMenuStrip() };
+        _tray.ContextMenuStrip.Opening += (_, _) => BuildMenu();
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowForm(); };
+        if (!minimized) ShowForm(); // --minimized is used by "Start with Windows"
+    }
+
+    public void Changed()
+    {
+        _engine.Apply(_s);
+        _saveTimer.Stop(); _saveTimer.Start();
+    }
+
+    void ShowForm()
+    {
+        if (_form == null || _form.IsDisposed) _form = new MainForm(_s, _engine, Changed);
+        _form.Show();
+        if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
+        _form.Activate();
+    }
+
+    void BuildMenu()
+    {
+        var m = _tray.ContextMenuStrip!;
+        m.Items.Clear();
+        m.Items.Add("Open PrismLight", null, (_, _) => ShowForm()).Font = new Font(m.Font, FontStyle.Bold);
+        m.Items.Add(new ToolStripSeparator());
+        foreach (var grp in EffectRegistry.All.GroupBy(e => e.Category).OrderBy(g => Array.IndexOf(EffectRegistry.CategoryOrder, g.Key)))
+        {
+            var sub = new ToolStripMenuItem(grp.Key);
+            foreach (var (name, _) in grp)
+            {
+                var item = new ToolStripMenuItem(name) { Checked = _s.Effect == name };
+                item.Click += (_, _) => { _s.Effect = name; Changed(); _form?.SyncFromSettings(); };
+                sub.DropDownItems.Add(item);
+            }
+            m.Items.Add(sub);
+        }
+        var bright = new ToolStripMenuItem("Brightness");
+        foreach (var b in new[] { 100, 75, 50, 25, 10 })
+        {
+            var item = new ToolStripMenuItem(b + "%") { Checked = _s.Brightness == b };
+            item.Click += (_, _) => { _s.Brightness = b; Changed(); _form?.SyncFromSettings(); };
+            bright.DropDownItems.Add(item);
+        }
+        m.Items.Add(bright);
+        m.Items.Add(new ToolStripSeparator());
+        m.Items.Add("Exit", null, (_, _) => ExitApp());
+    }
+
+    void ExitApp()
+    {
+        _s.Save();
+        _tray.Visible = false;
+        _engine.Dispose();
+        _form?.Dispose();
+        ExitThread();
+    }
+}
+
+static class Startup
+{
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    public static bool Enabled
+    {
+        get { using var k = Registry.CurrentUser.OpenSubKey(RunKey); return k?.GetValue("PrismLight") != null; }
+        set
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(RunKey);
+            if (value) k.SetValue("PrismLight", $"\"{Environment.ProcessPath}\" --minimized");
+            else k.DeleteValue("PrismLight", false);
+        }
+    }
+}
+
+static class AppIcon
+{
+    public static Icon Create()
+    {
+        using var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int a = 0; a < 360; a += 6)
+            {
+                using var pen = new Pen(ColorFromHue(a / 360.0), 5);
+                g.DrawArc(pen, 4, 4, 24, 24, a, 7);
+            }
+            g.FillEllipse(Brushes.White, 12, 12, 8, 8);
+        }
+        return Icon.FromHandle(bmp.GetHicon());
+    }
+    static Color ColorFromHue(double h)
+    {
+        var c = Rgb.Hsv(h);
+        return Color.FromArgb((int)(c.R * 255), (int)(c.G * 255), (int)(c.B * 255));
+    }
+}
