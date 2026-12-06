@@ -55,6 +55,22 @@ public abstract class Effect
     public abstract void Render(Frame f, LedInfo[] leds, Rgb[] o);
 
     protected static double P(Frame f, in LedInfo l) => f.Reverse ? 1 - l.Pos : l.Pos;
+    /// <summary>Position inside the LED's own device (0..1), honouring Reverse.</summary>
+    protected static double X(Frame f, in LedInfo l) => f.Reverse ? 1 - l.X : l.X;
+    protected static bool LeftHalf(in LedInfo l) => l.X < 0.499 || (Math.Abs(l.X - 0.5) < 0.002 && l.Order % 2 == 0);
+    /// <summary>Stable pseudo-random 0..1 from integers (per-LED / per-device variation without state).</summary>
+    protected static double Hash(int a, int b = 0)
+    {
+        uint h = (uint)(a * 374761393 + b * 668265263);
+        h = (h ^ (h >> 13)) * 1274126177u;
+        return ((h ^ (h >> 16)) & 0xFFFFFF) / (double)0xFFFFFF;
+    }
+    protected static Rgb Palette(double t, params Rgb[] stops)
+    {
+        t = Frac(t) * stops.Length;
+        int i = (int)t;
+        return Rgb.Lerp(stops[i % stops.Length], stops[(i + 1) % stops.Length], (float)(t - i));
+    }
     protected static double Frac(double x) => x - Math.Floor(x);
     protected static float Clamp01(double x) => (float)(x < 0 ? 0 : x > 1 ? 1 : x);
 }
@@ -189,7 +205,7 @@ sealed class RippleEffect : Effect
 sealed class PoliceEffect : Effect
 {
     public override string Name => "Police";
-    public override string Category => "Flowing";
+    public override string Category => "Party";
     public override void Render(Frame f, LedInfo[] l, Rgb[] o)
     {
         double ph = Frac(f.T * 1.2);
@@ -198,7 +214,9 @@ sealed class PoliceEffect : Effect
         bool on = sub < 0.15 || (sub > 0.25 && sub < 0.4);
         for (int i = 0; i < o.Length; i++)
         {
-            bool left = l[i].Pos < 0.5;
+            // every device (and every Hue room) gets its own red half and blue half;
+            // single-light devices alternate red/blue by their place in the chain
+            bool left = LeftHalf(l[i]);
             o[i] = on && left == redSide ? (left ? new Rgb(1, 0, 0) : new Rgb(0, 0.15f, 1)) : Rgb.Black;
         }
     }
@@ -450,16 +468,19 @@ public static class EffectRegistry
     public static readonly Func<Effect>[] Factories =
     {
         () => new RainbowWaveEffect(), () => new SpectrumCycleEffect(), () => new ColorWaveEffect(),
-        () => new CometEffect(), () => new RippleEffect(), () => new PoliceEffect(),
+        () => new CometEffect(), () => new DualCometEffect(), () => new ScannerEffect(), () => new MeteorRainEffect(),
+        () => new MarqueeEffect(), () => new ColorWipeEffect(), () => new RippleEffect(), () => new RainbowSpinEffect(), () => new BouncingBallsEffect(),
         () => new AuroraEffect(), () => new OceanEffect(), () => new FireEffect(), () => new CandleEffect(),
         () => new LavaLampEffect(), () => new PlasmaEffect(), () => new TwinkleEffect(),
-        () => new DigitalRainEffect(), () => new HeartbeatEffect(),
-        () => new ScreenAmbientEffect(), () => new AudioSpectrumEffect(), () => new AudioPulseEffect(), () => new CpuMeterEffect(),
-        () => new StaticEffect(), () => new GradientEffect(), () => new BreathingEffect(),
+        () => new DigitalRainEffect(), () => new HeartbeatEffect(), () => new SynthwaveEffect(), () => new SunsetEffect(),
+        () => new SparkleEffect(), () => new HolidayEffect(), () => new DissolveEffect(), () => new LightningEffect(),
+        () => new PartyEffect(), () => new PoliceEffect(), () => new FireworksEffect(), () => new GlitchEffect(),
+        () => new ScreenAmbientEffect(), () => new AudioSpectrumEffect(), () => new AudioPulseEffect(), () => new VuMeterEffect(), () => new BeatFlashEffect(), () => new CpuMeterEffect(),
+        () => new StaticEffect(), () => new GradientEffect(), () => new BreathingEffect(), () => new ColorShiftEffect(), () => new PulseEffect(),
         () => new StrobeEffect(), () => new OffEffect(),
     };
 
-    public static readonly string[] CategoryOrder = { "Flowing", "Ambient", "Reactive", "Basic" };
+    public static readonly string[] CategoryOrder = { "Flowing", "Ambient", "Party", "Reactive", "Basic" };
 
     public static readonly (string Name, string Category)[] All =
         Factories.Select(fn => { var e = fn(); return (e.Name, e.Category); }).ToArray();

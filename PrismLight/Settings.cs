@@ -11,6 +11,8 @@ public sealed class Settings
     public int Color2 { get; set; } = unchecked((int)0xFFFF2BD6);
     public int Fps { get; set; } = 30;
     public bool ReverseDirection { get; set; }
+    /// <summary>true = every device / Hue room runs the whole effect on its own; false = one effect flows across the chain.</summary>
+    public bool RepeatPerDevice { get; set; }
 
     /// <summary>Device keys (name + location) in the order effects should flow across them.</summary>
     public List<string> DeviceOrder { get; set; } = new();

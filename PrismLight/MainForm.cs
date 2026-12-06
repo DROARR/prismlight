@@ -22,6 +22,7 @@ sealed class MainForm : Form
     readonly TrackBar _speed = Slider(1, 100), _bright = Slider(0, 100);
     readonly Button _c1 = new(), _c2 = new();
     readonly CheckBox _reverse = Check("Reverse direction");
+    readonly CheckBox _repeat = Check("Repeat on each device (every PC part and Hue room runs the whole effect)");
     // devices page
     readonly CheckedListBox _devices = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
     // hue page
@@ -91,6 +92,7 @@ sealed class MainForm : Form
         colors.Controls.AddRange(new Control[] { _c1, _c2, swap });
         right.Controls.Add(colors);
         right.Controls.Add(_reverse);
+        right.Controls.Add(_repeat);
         right.Controls.Add(new Label
         {
             AutoSize = true, MaximumSize = new Size(480, 0), ForeColor = Dim, Margin = new Padding(3, 16, 3, 3),
@@ -103,6 +105,7 @@ sealed class MainForm : Form
         _bright.ValueChanged += (_, _) => { if (!_syncing) { _s.Brightness = _bright.Value; _changed(); } };
         _c1.Click += (_, _) => PickColor(true); _c2.Click += (_, _) => PickColor(false);
         _reverse.CheckedChanged += (_, _) => { if (!_syncing) { _s.ReverseDirection = _reverse.Checked; _changed(); } };
+        _repeat.CheckedChanged += (_, _) => { if (!_syncing) { _s.RepeatPerDevice = _repeat.Checked; _changed(); } };
 
         page.Controls.Add(right); page.Controls.Add(_effects);
         return page;
@@ -267,6 +270,7 @@ sealed class MainForm : Form
         _c1.BackColor = Color.FromArgb(_s.Color1); _c2.BackColor = Color.FromArgb(_s.Color2);
         _c1.ForeColor = Contrast(_c1.BackColor); _c2.ForeColor = Contrast(_c2.BackColor);
         _reverse.Checked = _s.ReverseDirection;
+        _repeat.Checked = _s.RepeatPerDevice;
         _hueIp.Text = _s.HueBridgeIp; _hueOn.Checked = _s.HueEnabled;
         _orgbPath.Text = _s.OpenRgbExePath; _fps.Value = Math.Clamp(_s.Fps, 5, 60);
         _syncing = false;

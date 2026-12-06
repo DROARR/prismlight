@@ -67,46 +67,90 @@ static class SelfTest
         return 0;
     }
 
+    /// <summary>Demo PC plus two simulated Hue groups at the end of the chain: a 3-lamp entertainment area
+    /// (with left/centre/right positions) and a 16-light zone.</summary>
+    static LedInfo[] TestRig(bool repeat)
+    {
+        var pc = Engine.DemoRig().ToList();
+        int n = pc.Max(l => l.Order) + 3;
+        var leds = pc.Select(l => l with { DeviceCount = n, Pos = (l.Order + l.X) / n }).ToList();
+        double[] desk = { 0, 0.485, 1 };
+        foreach (var x in desk) leds.Add(new LedInfo(HueDesk, n - 2, n, (n - 2 + x) / n, x, 0.5, false));
+        for (int k = 0; k < 16; k++) { double x = k / 15.0; leds.Add(new LedInfo(HueZone, n - 1, n, (n - 1 + x) / n, x, 0.5, false)); }
+        return repeat ? leds.Select(l => l with { Pos = l.X }).ToArray() : leds.ToArray();
+    }
+    const int HueDesk = -1000, HueZone = -1001;
+
     public static int Run()
     {
-        var leds = Engine.DemoRig().ToArray();
-        var report = new List<string>();
+        var report = new List<string> { "effect                              mode    PC bright  motion   ms/frame | Hue: lit%  colours  red+blue" };
         int failures = 0;
         foreach (var (name, _) in EffectRegistry.All)
-        {
-            var fx = EffectRegistry.Create(name);
-            fx.Reset(leds);
-            var o = new Rgb[leds.Length];
-            var f = new Frame { C1 = Rgb.FromArgb(unchecked((int)0xFF00B4FF)), C2 = Rgb.FromArgb(unchecked((int)0xFFFF2BD6)), Cpu = 0.6 };
-            var bands = Enumerable.Range(0, 16).Select(i => 0.5 + 0.5 * Math.Sin(i)).ToArray();
-            f.Audio = new AudioSnapshot { Bands = bands, Bass = 0.8, Level = 0.5 };
-            f.Screen = Enumerable.Range(0, ScreenSampler.Columns).Select(i => Rgb.Hsv(i / 12.0)).ToArray();
-            double sum = 0, change = 0; bool bad = false; Rgb[] prev = new Rgb[o.Length];
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            try
+            foreach (bool repeat in new[] { false, true })
             {
-                for (int frame = 0; frame < 300; frame++)
+                var leds = TestRig(repeat);
+                var fx = EffectRegistry.Create(name);
+                fx.Reset(leds);
+                var o = new Rgb[leds.Length];
+                var f = new Frame { C1 = Rgb.FromArgb(unchecked((int)0xFF00B4FF)), C2 = Rgb.FromArgb(unchecked((int)0xFFFF2BD6)), Cpu = 0.6, Rng = new Random(7) };
+                f.Screen = Enumerable.Range(0, ScreenSampler.Columns).Select(i => Rgb.Hsv(i / 12.0)).ToArray();
+                double sum = 0, change = 0; bool bad = false; var prev = new Rgb[o.Length];
+                int hueFrames = 0, hueLitFrames = 0; var hues = new HashSet<int>(); bool sawRed = false, sawBlue = false;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                try
                 {
-                    f.Dt = 1 / 30.0; f.T += f.Dt;
-                    fx.Render(f, leds, o);
-                    for (int i = 0; i < o.Length; i++)
+                    for (int frame = 0; frame < 600; frame++) // 20 s at 30 fps
                     {
-                        var c = o[i];
-                        if (float.IsNaN(c.R) || float.IsNaN(c.G) || float.IsNaN(c.B)) bad = true;
-                        sum += c.R + c.G + c.B;
-                        change += Math.Abs(c.R - prev[i].R) + Math.Abs(c.G - prev[i].G) + Math.Abs(c.B - prev[i].B);
+                        f.Dt = 1 / 30.0; f.T += f.Dt;
+                        // fake music: a beat twice a second plus moving bands
+                        double beat = Math.Exp(-((f.T * 2) % 1) * 6);
+                        f.Audio = new AudioSnapshot { Bands = Enumerable.Range(0, 16).Select(i => 0.5 + 0.5 * Math.Sin(i + f.T * 3)).ToArray(), Bass = beat, Level = 0.3 + 0.5 * beat };
+                        fx.Render(f, leds, o);
+                        bool hueLit = false;
+                        for (int i = 0; i < o.Length; i++)
+                        {
+                            var c = o[i];
+                            if (float.IsNaN(c.R) || float.IsNaN(c.G) || float.IsNaN(c.B)) bad = true;
+                            sum += c.R + c.G + c.B;
+                            change += Math.Abs(c.R - prev[i].R) + Math.Abs(c.G - prev[i].G) + Math.Abs(c.B - prev[i].B);
+                            if (leds[i].Device is HueDesk or HueZone)
+                            {
+                                float mx = Math.Max(c.R, Math.Max(c.G, c.B));
+                                if (mx > 0.08f)
+                                {
+                                    hueLit = true;
+                                    hues.Add(HueBucket(c));
+                                    if (c.R > 0.6f && c.G < 0.2f && c.B < 0.2f) sawRed = true;
+                                    if (c.B > 0.6f && c.R < 0.2f) sawBlue = true;
+                                }
+                            }
+                        }
+                        hueFrames++; if (hueLit) hueLitFrames++;
+                        Array.Copy(o, prev, o.Length);
                     }
-                    Array.Copy(o, prev, o.Length);
                 }
+                catch (Exception ex) { report.Add($"FAIL  {name}: {ex.GetType().Name} {ex.Message}"); failures++; continue; }
+                double ms = sw.Elapsed.TotalMilliseconds / 600;
+                int litPct = 100 * hueLitFrames / hueFrames;
+                var problems = new List<string>();
+                if (bad) problems.Add("NaN");
+                if (sum == 0 && name != "Off") problems.Add("all black");
+                // every effect must reach the Hue lights when repeated per device (Off excepted)
+                if (repeat && name != "Off" && litPct == 0) problems.Add("never reaches Hue");
+                if (name == "Police" && !(sawRed && sawBlue)) problems.Add("Hue missing red or blue");
+                if (problems.Count > 0) failures++;
+                report.Add($"{(problems.Count > 0 ? "FAIL" : "ok  ")}  {name,-32} {(repeat ? "repeat" : "flow  ")}  {sum / 600 / o.Length / 3,5:0.00}  {change / 600 / o.Length,7:0.000}  {ms,7:0.000}  | {litPct,4}%  {hues.Count,6}  {(sawRed && sawBlue ? "yes" : "-"),6}  {string.Join(", ", problems)}");
             }
-            catch (Exception ex) { report.Add($"FAIL  {name}: {ex.GetType().Name} {ex.Message}"); failures++; continue; }
-            double ms = sw.Elapsed.TotalMilliseconds / 300;
-            bool dark = sum == 0 && name != "Off";
-            if (bad || dark) failures++;
-            report.Add($"{(bad || dark ? "FAIL" : "ok  ")}  {name,-34} avg brightness {sum / 300 / o.Length / 3:0.00}  motion {change / 300 / o.Length:0.000}  {ms:0.000} ms/frame{(bad ? "  NaN!" : "")}{(dark ? "  all black!" : "")}");
-        }
         report.Add(failures == 0 ? "ALL PASSED" : failures + " FAILED");
         File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "selftest.txt"), report);
         return failures;
+    }
+
+    static int HueBucket(Rgb c)
+    {
+        float max = Math.Max(c.R, Math.Max(c.G, c.B)), min = Math.Min(c.R, Math.Min(c.G, c.B));
+        if (max - min < 0.15f * max) return -1; // white/grey
+        double h = max == c.R ? (c.G - c.B) / (max - min) : max == c.G ? 2 + (c.B - c.R) / (max - min) : 4 + (c.R - c.G) / (max - min);
+        return (int)Math.Floor(((h / 6 + 1) % 1) * 12); // 12 hue buckets
     }
 }

@@ -19,6 +19,7 @@ public sealed class Engine : IDisposable
     Effect _effect;
     string _effectName;
     LedInfo[] _leds = Array.Empty<LedInfo>();
+    LedInfo[] _previewLeds = Array.Empty<LedInfo>(); // real chain layout, for the preview rows
     Rgb[] _frame = Array.Empty<Rgb>();
     (int deviceIndex, int start, int count)[] _spans = Array.Empty<(int, int, int)>();
     readonly Dictionary<int, Color[]> _lastSent = new();
@@ -61,7 +62,8 @@ public sealed class Engine : IDisposable
         var old = _settings;
         _settings = s.Clone();
         if (!old.DeviceOrder.SequenceEqual(s.DeviceOrder) || !old.DisabledDevices.SequenceEqual(s.DisabledDevices)
-            || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights))
+            || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights)
+            || old.RepeatPerDevice != s.RepeatPerDevice)
             _layoutDirty = true;
         if (old.HueAppKey != s.HueAppKey || old.HueBridgeIp != s.HueBridgeIp || old.HueClientKey != s.HueClientKey
             || !old.HueGroups.SequenceEqual(s.HueGroups) || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights))
@@ -129,7 +131,7 @@ public sealed class Engine : IDisposable
                     var c = _frame[i];
                     shown[i] = new Rgb(Math.Clamp(c.R, 0, 1) * bright, Math.Clamp(c.G, 0, 1) * bright, Math.Clamp(c.B, 0, 1) * bright);
                 }
-                Preview = (_leds, shown);
+                Preview = (_previewLeds, shown);
                 Send(shown);
                 ReassertDirect();
                 PushHue(shown);
@@ -305,7 +307,9 @@ public sealed class Engine : IDisposable
         // Nothing connected yet: render a demo rig in the preview only, so effects can be browsed before setup.
         if (leds.Count == 0) leds.AddRange(DemoRig());
 
-        _leds = leds.ToArray();
+        // "Repeat on each device": every unit runs the whole effect, so its own 0..1 position replaces the chain position
+        _leds = s.RepeatPerDevice ? leds.Select(l => l with { Pos = l.X }).ToArray() : leds.ToArray();
+        _previewLeds = leds.ToArray();
         _frame = new Rgb[_leds.Length];
         _spans = spans.ToArray();
         _lastSent.Clear();

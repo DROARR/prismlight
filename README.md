@@ -9,12 +9,15 @@ PrismLight (effects, tray, Hue)  ──SDK──►  OpenRGB server (hardware dr
 
 PrismLight doesn't talk to hardware directly. It uses [OpenRGB](https://openrgb.org) as the hardware layer, so it supports whatever OpenRGB supports. PrismLight provides the effects, the device ordering, the Hue integration and a small tray UI. It's a single exe of about 1.4 MB, and effects take well under 0.1 ms per frame.
 
-## Effects (24)
+## Effects (44)
 
-- **Flowing**, travelling across all devices in an order you choose: Rainbow Wave, Color Wave, Comet, Ripple, Police
-- **Ambient:** Aurora, Ocean, Fire (burns upward on keyboards), Candle, Lava Lamp, Plasma, Starfield, Digital Rain, Heartbeat
-- **Reactive:** Screen Ambient (follows your monitor's colours, like Hue Sync), Music Spectrum (a bar graph on keyboards), Bass Pulse, CPU Load Meter
-- **Basic:** Static, Gradient, Breathing, Spectrum Cycle, Strobe, Off
+- **Flowing:** Rainbow Wave, Color Wave, Comet, Dual Comet, Scanner, Meteor Rain, Marquee, Color Wipe, Ripple, Rainbow Spin, Bouncing Balls
+- **Ambient:** Aurora, Ocean, Fire (burns upward on keyboards), Candle, Lava Lamp, Plasma, Starfield, Digital Rain, Heartbeat, Synthwave, Sunset, Sparkle, Holiday Lights, Dissolve, Thunderstorm
+- **Party:** Party, Police, Fireworks, Cyber Glitch
+- **Reactive:** Screen Ambient (follows your monitor's colours, like Hue Sync), Music Spectrum (a bar graph on keyboards), Bass Pulse, VU Meter, Beat Flash, CPU Load Meter
+- **Basic:** Static, Gradient, Breathing, Color Shift, Pulse, Spectrum Cycle, Strobe, Off
+
+By default one effect **flows across the chain** of devices in the order you choose. Turn on **Repeat on each device** (on the Effects tab, in the tray menu, or with `--repeat on`) and every PC part and Hue room runs the whole effect on its own instead.
 
 Every effect has speed, brightness, two colours and a reverse option. You can also switch effects and brightness from the tray icon's right-click menu. A live preview shows every device, and a demo layout lets you browse effects before any hardware is connected.
 

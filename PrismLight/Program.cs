@@ -59,6 +59,7 @@ sealed class TrayApp : ApplicationContext
         }
         if (int.TryParse(Arg("--brightness"), out var b)) _s.Brightness = Math.Clamp(b, 0, 100);
         if (int.TryParse(Arg("--speed"), out var sp)) _s.Speed = Math.Clamp(sp, 1, 100);
+        if (Arg("--repeat") is { } rp) _s.RepeatPerDevice = rp is "on" or "true" or "1";
         if (Arg("--color1") is { } c1 && int.TryParse(c1.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v1)) _s.Color1 = unchecked((int)0xFF000000) | v1;
         if (Arg("--color2") is { } c2 && int.TryParse(c2.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v2)) _s.Color2 = unchecked((int)0xFF000000) | v2;
         if (a.Contains("--show")) ShowForm();
@@ -105,6 +106,9 @@ sealed class TrayApp : ApplicationContext
             bright.DropDownItems.Add(item);
         }
         m.Items.Add(bright);
+        var rep = new ToolStripMenuItem("Repeat on each device") { Checked = _s.RepeatPerDevice };
+        rep.Click += (_, _) => { _s.RepeatPerDevice = !_s.RepeatPerDevice; Changed(); _form?.SyncFromSettings(); };
+        m.Items.Add(rep);
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Exit", null, (_, _) => ExitApp());
     }
