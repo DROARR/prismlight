@@ -16,7 +16,12 @@ static class Program
             Environment.Exit(SelfTest.Identify(n > 0 ? n : 30)); return;
         }
         using var mutex = new Mutex(true, "PrismLight.SingleInstance", out bool first);
-        if (!first) return; // already running in the tray
+        if (!first)
+        {
+            // already running: forward any commands (e.g. --effect "Aurora" --brightness 60) to it and exit
+            if (!args.Contains("--minimized")) Remote.Send(args.Length > 0 ? args : new[] { "--show" }); // plain re-launch opens the window
+            return;
+        }
         ApplicationConfiguration.Initialize();
         Application.Run(new TrayApp(args.Contains("--minimized")));
     }
@@ -38,6 +43,27 @@ sealed class TrayApp : ApplicationContext
         _tray.ContextMenuStrip.Opening += (_, _) => BuildMenu();
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowForm(); };
         if (!minimized) ShowForm(); // --minimized is used by "Start with Windows"
+        var ui = SynchronizationContext.Current!;
+        Remote.Listen(cmd => ui.Post(_ => ApplyCommand(cmd), null));
+    }
+
+    /// <summary>Handles commands from a second launch: --effect NAME, --brightness N, --speed N, --color1/--color2 RRGGBB, --show.</summary>
+    void ApplyCommand(string[] a)
+    {
+        string? Arg(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
+        if (Arg("--effect") is { } fx)
+        {
+            var match = EffectRegistry.All.FirstOrDefault(e => e.Name.Equals(fx, StringComparison.OrdinalIgnoreCase)
+                || e.Name.StartsWith(fx, StringComparison.OrdinalIgnoreCase)).Name;
+            if (match != null) _s.Effect = match;
+        }
+        if (int.TryParse(Arg("--brightness"), out var b)) _s.Brightness = Math.Clamp(b, 0, 100);
+        if (int.TryParse(Arg("--speed"), out var sp)) _s.Speed = Math.Clamp(sp, 1, 100);
+        if (Arg("--color1") is { } c1 && int.TryParse(c1.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v1)) _s.Color1 = unchecked((int)0xFF000000) | v1;
+        if (Arg("--color2") is { } c2 && int.TryParse(c2.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v2)) _s.Color2 = unchecked((int)0xFF000000) | v2;
+        if (a.Contains("--show")) ShowForm();
+        Changed();
+        _form?.SyncFromSettings();
     }
 
     public void Changed()

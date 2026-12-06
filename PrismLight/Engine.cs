@@ -30,6 +30,10 @@ public sealed class Engine : IDisposable
     readonly HueOutput _hue = new();
     DateTime _nextConnect = DateTime.MinValue;
     bool _launchedOpenRgb;
+    // HID LampArray devices (e.g. ROG keyboards on the Omni receiver) drop back to their own "Autonomous" effect when
+    // Windows Dynamic Lighting or the device itself resets (sleep/wake). We re-assert Direct mode periodically.
+    readonly List<(int dev, int direct)> _lampArrays = new();
+    DateTime _nextReassert = DateTime.MinValue;
 
     public event Action? DevicesChanged;
     public string Status { get; private set; } = "Starting…";
@@ -119,6 +123,7 @@ public sealed class Engine : IDisposable
                 }
                 Preview = (_leds, shown);
                 Send(shown);
+                ReassertDirect();
                 if (_hueCount > 0) _hue.Push(shown.AsSpan(_hueStart, _hueCount));
             }
             catch (Exception ex)
@@ -194,6 +199,7 @@ public sealed class Engine : IDisposable
     void BuildLayout(Settings s)
     {
         _layoutDirty = false;
+        _lampArrays.Clear();
         // ordered: user order first, then any newly found devices
         var enabled = _devices.Select((d, i) => (d, i))
             .Where(x => !s.DisabledDevices.Contains(Key(x.d)) && x.d.Leds.Length > 0)
@@ -215,7 +221,7 @@ public sealed class Engine : IDisposable
                 leds.Add(new LedInfo(idx, order, groups, (order + x) / Math.Max(1, groups), x, y, isMatrix));
             }
             spans.Add((idx, start, d.Leds.Length));
-            if (_client is { Connected: true }) { try { _client.SetCustomMode(idx); } catch { } }
+            if (_client is { Connected: true }) { try { TakeControl(d, idx); } catch { } }
         }
         // Hue lights are treated as one more "device" at the end of the rig
         _hueStart = leds.Count; _hueCount = hueIds.Count;
@@ -234,6 +240,36 @@ public sealed class Engine : IDisposable
         _spans = spans.ToArray();
         _lastSent.Clear();
         _effect.Reset(_leds);
+    }
+
+    /// <summary>Puts a device into PrismLight-controlled mode. LampArray devices get an Autonomous→Direct toggle,
+    /// because OpenRGB may think it is already in Direct while the device is really running its own effect.</summary>
+    void TakeControl(Device d, int idx)
+    {
+        int direct = Array.FindIndex(d.Modes, m => m.Name == "Direct");
+        int auto = Array.FindIndex(d.Modes, m => m.Name == "Autonomous");
+        if (direct >= 0 && auto >= 0)
+        {
+            _client!.UpdateMode(idx, auto);
+            Thread.Sleep(100);
+            _client.UpdateMode(idx, direct);
+            _lampArrays.Add((idx, direct));
+        }
+        else _client!.SetCustomMode(idx);
+        _lastSent.Remove(idx); // force a full frame
+    }
+
+    DateTime _nextRefresh = DateTime.MinValue;
+    void ReassertDirect()
+    {
+        if (DateTime.UtcNow >= _nextRefresh) { _nextRefresh = DateTime.UtcNow.AddSeconds(5); _lastSent.Clear(); } // full resend
+        if (_lampArrays.Count == 0 || DateTime.UtcNow < _nextReassert || _client is not { Connected: true }) return;
+        _nextReassert = DateTime.UtcNow.AddSeconds(15);
+        foreach (var (dev, direct) in _lampArrays)
+        {
+            _client.UpdateMode(dev, direct);
+            _lastSent.Remove(dev); // resend colours too, in case the device forgot them
+        }
     }
 
     public static readonly string[] DemoNames = { "Demo · RAM", "Demo · Motherboard", "Demo · GPU", "Demo · AIO pump", "Demo · Case fans", "Demo · Keyboard", "Demo · Mouse" };
