@@ -31,7 +31,7 @@ Run different effects on different groups of lights at the same time, for exampl
 2. On the **Devices** tab, select a device or Hue room and set its **Section**.
 3. Back on the **Effects** tab, pick the section at the top. The effect, colours, speed, brightness and Repeat switch then apply to that section only.
 
-Anything not assigned to a section stays in **Main**. The tray menu gets a submenu per section, and the command line takes `--section NAME`, for example `PrismLight.exe --section Outside --effect Halloween`. A Hue light can only be in one section; if it's in several ticked groups, the first group in the device order wins.
+Anything not assigned to a section stays in **Main**. Every section has an **On** switch (next to the section picker, at the top of the tray menu, or `--section NAME --on|--off|--toggle`). Switching a section off makes PrismLight let go of its lights completely: Hue streaming stops and the lights fade back to how they were before PrismLight took them over, so the Hue app, switches and automations work normally. Handy for a "Gaming" section that follows the screen only while you play. The tray menu gets a submenu per section, and the command line takes `--section NAME`, for example `PrismLight.exe --section Outside --effect Halloween`. A Hue light can only be in one section; if it's in several ticked groups, the first group in the device order wins.
 
 ### Schedules
 

@@ -78,7 +78,7 @@ public sealed class Engine : IDisposable
         _settings = s.Clone();
         if (!old.DeviceOrder.SequenceEqual(s.DeviceOrder) || !old.DisabledDevices.SequenceEqual(s.DisabledDevices)
             || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights)
-            || old.RepeatPerDevice != s.RepeatPerDevice || SectionShape(old) != SectionShape(s))
+            || old.RepeatPerDevice != s.RepeatPerDevice || old.Active != s.Active || SectionShape(old) != SectionShape(s))
             _layoutDirty = true;
         if (old.HueAppKey != s.HueAppKey || old.HueBridgeIp != s.HueBridgeIp || old.HueClientKey != s.HueClientKey
             || !old.HueGroups.SequenceEqual(s.HueGroups) || old.HueEnabled != s.HueEnabled || !old.HueLights.SequenceEqual(s.HueLights))
@@ -125,7 +125,7 @@ public sealed class Engine : IDisposable
 
     /// <summary>Everything about sections that changes which LEDs belong where.</summary>
     static string SectionShape(Settings s) =>
-        string.Join(";", s.Sections.Select(x => x.Name + ":" + x.RepeatPerDevice + ":" + string.Join(",", x.Devices)));
+        string.Join(";", s.Sections.Select(x => x.Name + ":" + x.Active + ":" + x.RepeatPerDevice + ":" + string.Join(",", x.Devices)));
 
     void Run()
     {
@@ -139,6 +139,7 @@ public sealed class Engine : IDisposable
             try
             {
                 EnsureConnected(s);
+                RetryHueIfNeeded(s);
                 if (_rescan) ScanDevices(s);
                 if (_layoutDirty) BuildLayout(s);
 
@@ -257,11 +258,30 @@ public sealed class Engine : IDisposable
     static string Key(Device d) => d.Name + "|" + d.Location;
     static int HueIndex(int n) => -1000 - n; // Hue "devices" use negative indexes so they never clash with OpenRGB ones
 
+    bool _hueLoaded;
+    HashSet<string> _hueControlled = new();
+    readonly Dictionary<string, string> _hueSaved = new(); // light id → its state before PrismLight took it over
+    DateTime _nextHueRetry = DateTime.MinValue;
+
+    /// <summary>At boot PrismLight often starts before the network can reach the Hue Bridge. Until the bridge has
+    /// answered once, keep retrying every 10 s (a rescan re-reads the bridge and rebuilds the layout).</summary>
+    void RetryHueIfNeeded(Settings s)
+    {
+        if (_hueLoaded || !s.HueEnabled || s.HueAppKey == "" || s.HueBridgeIp == "") return;
+        if (s.HueGroups.Count == 0 && s.HueLights.Count == 0) return;
+        if (DateTime.UtcNow < _nextHueRetry) return;
+        _nextHueRetry = DateTime.UtcNow.AddSeconds(10);
+        _rescan = true;
+    }
+
     void LoadHueCatalog(Settings s)
     {
         if (!s.HueEnabled || s.HueAppKey == "" || s.HueBridgeIp == "") { _hueCatalog = new(); return; }
-        try { _hueCatalog = HueOutput.LoadGroupsAsync(s.HueBridgeIp, s.HueAppKey).GetAwaiter().GetResult(); }
-        catch { /* bridge offline: keep the previous catalogue */ }
+        // test hook: PRISMLIGHT_TEST_HUE_FAIL_SECONDS=N makes the bridge look unreachable for the first N seconds (simulates boot)
+        if (int.TryParse(Environment.GetEnvironmentVariable("PRISMLIGHT_TEST_HUE_FAIL_SECONDS"), out var failFor)
+            && (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds < failFor) { _hueLoaded = false; return; }
+        try { _hueCatalog = HueOutput.LoadGroupsAsync(s.HueBridgeIp, s.HueAppKey).GetAwaiter().GetResult(); _hueLoaded = true; }
+        catch { _hueLoaded = false; /* bridge not reachable yet (e.g. network still starting after boot): retried below */ }
     }
 
     /// <summary>Selected rooms/zones/areas, plus the hand-picked individual lights as their own pseudo-group.</summary>
@@ -304,7 +324,8 @@ public sealed class Engine : IDisposable
         for (int i = 0; i < _devices.Length; i++)
             if (_devices[i].Leds.Length > 0) units.Add((Key(_devices[i]), i, _devices[i], null, new(), 1000 + i));
         for (int n = 0; n < hueGroups.Count; n++) units.Add((hueGroups[n].Key, HueIndex(n), null, hueGroups[n], new(), 2000 + n));
-        units = units.Where(u => !s.DisabledDevices.Contains(u.key))
+        // switched-off sections are left out entirely: PrismLight lets go of their lights (Hue returns to the Hue app)
+        units = units.Where(u => !s.DisabledDevices.Contains(u.key) && s.LookAt(s.SectionOf(u.key)).Active)
             .OrderBy(u => { int o = s.DeviceOrder.IndexOf(u.key); return o < 0 ? u.fallback : o; }).ToList();
         foreach (var u in units.Where(u => u.hue != null))
             foreach (var l in u.hue!.Lights) if (used.Add(l)) u.lights.Add(l);
@@ -346,14 +367,33 @@ public sealed class Engine : IDisposable
             }
         }
         _hueRestLeds = restLeds.ToArray(); _hueStreamLeds = streamLeds.ToArray();
+        // remember how newly taken Hue lights looked, so they can be put back when PrismLight lets go of them
+        var nowControlled = restIds.Concat(streamIds).ToHashSet();
+        var taken = nowControlled.Where(id => !_hueControlled.Contains(id) && !_hueSaved.ContainsKey(id)).ToList();
+        if (taken.Count > 0)
+            try { foreach (var (id, st) in HueOutput.CaptureStates(s.HueBridgeIp, s.HueAppKey, taken)) _hueSaved[id] = st; } catch { }
         _hue.Configure(restIds.Count > 0 ? s.HueBridgeIp : "", s.HueAppKey, restIds);
         _stream.Configure(s.HueBridgeIp, s.HueAppKey, s.HueClientKey, streamGroup, streamIds);
+        // lights PrismLight no longer drives (section switched off, room unticked): restore their saved look
+        var released = _hueControlled.Where(id => !nowControlled.Contains(id) && _hueSaved.ContainsKey(id))
+                                     .ToDictionary(id => id, id => _hueSaved[id]);
+        foreach (var id in released.Keys) _hueSaved.Remove(id);
+        _hueControlled = nowControlled;
+        if (released.Count > 0 && s.HueBridgeIp != "")
+        {
+            string ip = s.HueBridgeIp, key = s.HueAppKey;
+            Task.Run(() => { Thread.Sleep(400); HueOutput.RestoreStates(ip, key, released); });
+        }
 
         // Nothing connected yet: render a demo rig in the preview only, so effects can be browsed before setup.
-        bool demo = leds.Count == 0;
+        bool demo = leds.Count == 0 && _devices.Length == 0 && hueGroups.Count == 0; // only when nothing is connected at all
         if (demo) leds.AddRange(DemoRig());
 
         _previewLeds = leds.ToArray();
+        // PC parts that just left PrismLight's control (section switched off) go dark instead of freezing on their last colour
+        if (_client is { Connected: true })
+            foreach (var (dev, _, _) in _spans.Where(o => !spans.Any(n => n.Item1 == o.deviceIndex)))
+                try { if (dev >= 0 && dev < _devices.Length) _client.UpdateLeds(dev, new Color[_devices[dev].Leds.Length]); } catch { }
         _spans = spans.ToArray();
         _lastSent.Clear();
 
@@ -485,6 +525,9 @@ public sealed class Engine : IDisposable
         _stop = true;
         _thread.Join(1000);
         _audio.Dispose(); _screen.Dispose(); _hue.Dispose(); _stream.Dispose();
+        // on exit, hand every Hue light back the way it was
+        var s = _settings;
+        if (_hueSaved.Count > 0 && s.HueBridgeIp != "") try { HueOutput.RestoreStates(s.HueBridgeIp, s.HueAppKey, _hueSaved); } catch { }
         Disconnect();
     }
 }

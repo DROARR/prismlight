@@ -28,6 +28,7 @@ sealed class MainForm : Form
     ILook L => _s.LookAt(_sec);
     readonly ComboBox _section = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230, FlatStyle = FlatStyle.Flat };
     readonly ComboBox _devSection = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, FlatStyle = FlatStyle.Flat };
+    readonly CheckBox _active = new() { Text = "On", AutoSize = true, Margin = new Padding(8, 9, 3, 3), Font = new Font("Segoe UI Semibold", 10f) };
     readonly Label _schedStatus = new() { AutoSize = true, ForeColor = Accent, Margin = new Padding(8, 9, 3, 3) };
     Button? _schedBtn;
     string SectionName(int i) => i <= 0 ? "Main" : _s.Sections[i - 1].Name;
@@ -128,6 +129,8 @@ sealed class MainForm : Form
         _section.BackColor = Panel2; _section.ForeColor = Fg;
         _section.SelectedIndexChanged += (_, _) => { if (_syncing) return; _sec = _section.SelectedIndex; SyncFromSettings(); };
         bar.Controls.Add(_section);
+        _active.CheckedChanged += (_, _) => { if (_syncing) return; L.Active = _active.Checked; _changed(); RefreshSectionLists(); };
+        bar.Controls.Add(_active);
         bar.Controls.Add(Btn("+ New section", (_, _) => NewSection()));
         bar.Controls.Add(Btn("Rename", (_, _) => RenameSection()));
         bar.Controls.Add(Btn("Delete", (_, _) => DeleteSection()));
@@ -151,7 +154,7 @@ sealed class MainForm : Form
     {
         bool was = _syncing; _syncing = true;
         var names = Enumerable.Range(0, _s.Sections.Count + 1)
-            .Select(i => i == 0 ? "Main (everything not in another section)" : _s.Sections[i - 1].Name).ToArray();
+            .Select(i => (i == 0 ? "Main (everything not in another section)" : _s.Sections[i - 1].Name) + (_s.LookAt(i).Active ? "" : "   — off")).ToArray();
         _section.Items.Clear(); _section.Items.AddRange(names);
         _sec = Math.Clamp(_sec, 0, _s.Sections.Count);
         _section.SelectedIndex = _sec;
@@ -643,6 +646,7 @@ sealed class MainForm : Form
         _c1.ForeColor = Contrast(_c1.BackColor); _c2.ForeColor = Contrast(_c2.BackColor);
         _reverse.Checked = L.ReverseDirection;
         _repeat.Checked = L.RepeatPerDevice;
+        _active.Checked = L.Active;
         SyncScreenPanel();
         _hueIp.Text = _s.HueBridgeIp; _hueOn.Checked = _s.HueEnabled;
         _orgbPath.Text = _s.OpenRgbExePath; _fps.Value = Math.Clamp(_s.Fps, 5, 60);

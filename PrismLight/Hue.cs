@@ -77,6 +77,42 @@ public sealed class HueOutput : IDisposable
         return res.OrderBy(g => Rank(g.Type)).ThenBy(g => g.Name).ToList();
     }
 
+    /// <summary>Saves how each light looks right now (on/off, brightness, colour or white temperature) as a ready-to-send
+    /// state body, so it can be put back exactly when PrismLight lets go of the light.</summary>
+    public static Dictionary<string, string> CaptureStates(string ip, string key, IEnumerable<string> ids)
+    {
+        var res = new Dictionary<string, string>();
+        var want = ids.ToHashSet();
+        if (want.Count == 0) return res;
+        var all = JsonNode.Parse(Http.GetStringAsync($"http://{ip}/api/{key}/lights").GetAwaiter().GetResult()) as JsonObject;
+        if (all == null) return res;
+        foreach (var (id, l) in all)
+        {
+            if (!want.Contains(id) || l?["state"] is not JsonObject st) continue;
+            bool on = st["on"]?.GetValue<bool>() ?? false;
+            if (!on) { res[id] = "{\"on\":false,\"transitiontime\":4}"; continue; }
+            int bri = st["bri"]?.GetValue<int>() ?? 254;
+            string mode = st["colormode"]?.GetValue<string>() ?? "xy";
+            if (mode == "ct" && st["ct"] != null)
+                res[id] = $"{{\"on\":true,\"bri\":{bri},\"ct\":{st["ct"]!.GetValue<int>()},\"transitiontime\":4}}";
+            else if (st["xy"] is JsonArray xy && xy.Count == 2)
+                res[id] = $"{{\"on\":true,\"bri\":{bri},\"xy\":[{xy[0]!.GetValue<double>().ToString(System.Globalization.CultureInfo.InvariantCulture)},{xy[1]!.GetValue<double>().ToString(System.Globalization.CultureInfo.InvariantCulture)}],\"transitiontime\":4}}";
+            else res[id] = $"{{\"on\":true,\"bri\":{bri},\"transitiontime\":4}}";
+        }
+        return res;
+    }
+
+    /// <summary>Puts lights back the way <see cref="CaptureStates"/> saved them (paced to respect the bridge's rate limit).</summary>
+    public static void RestoreStates(string ip, string key, IReadOnlyDictionary<string, string> states)
+    {
+        foreach (var (id, body) in states)
+        {
+            try { Http.PutAsync($"http://{ip}/api/{key}/lights/{id}/state", new StringContent(body, Encoding.UTF8, "application/json")).GetAwaiter().GetResult(); }
+            catch { }
+            Thread.Sleep(110);
+        }
+    }
+
     public static async Task<List<(string Id, string Name)>> ListLightsAsync(string ip, string key)
     {
         var obj = JsonNode.Parse(await Http.GetStringAsync($"http://{ip}/api/{key}/lights")) as JsonObject;

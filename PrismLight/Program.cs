@@ -101,6 +101,9 @@ sealed class TrayApp : ApplicationContext
         if (int.TryParse(Arg("--brightness"), out var b)) look.Brightness = Math.Clamp(b, 0, 100);
         if (int.TryParse(Arg("--speed"), out var sp)) look.Speed = Math.Clamp(sp, 1, 100);
         if (Arg("--repeat") is { } rp) look.RepeatPerDevice = rp is "on" or "true" or "1";
+        if (a.Contains("--on")) look.Active = true;
+        if (a.Contains("--off")) look.Active = false;
+        if (a.Contains("--toggle")) look.Active = !look.Active;
         if (Arg("--color1") is { } c1 && int.TryParse(c1.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v1)) look.Color1 = unchecked((int)0xFF000000) | v1;
         if (Arg("--color2") is { } c2 && int.TryParse(c2.TrimStart('#'), System.Globalization.NumberStyles.HexNumber, null, out var v2)) look.Color2 = unchecked((int)0xFF000000) | v2;
         if (a.Contains("--show"))
@@ -133,16 +136,28 @@ sealed class TrayApp : ApplicationContext
         m.Items.Add("Open PrismLight", null, (_, _) => ShowForm()).Font = new Font(m.Font, FontStyle.Bold);
         m.Items.Add(new ToolStripSeparator());
         var looks = _s.AllLooks().ToList();
-        if (looks.Count == 1) AddLookItems(m.Items, _s);
-        else // one submenu per section: "Main ▸", "Outside ▸", …
-            for (int i = 0; i < looks.Count; i++)
+        if (looks.Count == 1) { AddOnOff(m.Items, _s, "Lights on"); AddLookItems(m.Items, _s); }
+        else
+        {
+            // quick on/off for every section right in the menu (e.g. switch Gaming on to sync with the screen)
+            for (int i = 0; i < looks.Count; i++) AddOnOff(m.Items, looks[i], (i == 0 ? "Main" : _s.Sections[i - 1].Name) + " on");
+            m.Items.Add(new ToolStripSeparator());
+            for (int i = 0; i < looks.Count; i++) // one submenu per section: "Main ▸", "Outside ▸", …
             {
-                var sub = new ToolStripMenuItem((i == 0 ? "Main" : _s.Sections[i - 1].Name) + "   (" + looks[i].Effect + ")");
+                var sub = new ToolStripMenuItem((i == 0 ? "Main" : _s.Sections[i - 1].Name) + "   (" + (looks[i].Active ? looks[i].Effect : "off") + ")");
                 AddLookItems(sub.DropDownItems, looks[i]);
                 m.Items.Add(sub);
             }
+        }
         m.Items.Add(new ToolStripSeparator());
         m.Items.Add("Exit", null, (_, _) => ExitApp());
+    }
+
+    void AddOnOff(ToolStripItemCollection items, ILook look, string text)
+    {
+        var item = new ToolStripMenuItem(text) { Checked = look.Active, CheckOnClick = false };
+        item.Click += (_, _) => { look.Active = !look.Active; Changed(); _form?.SyncFromSettings(); };
+        items.Add(item);
     }
 
     void AddLookItems(ToolStripItemCollection items, ILook look)
