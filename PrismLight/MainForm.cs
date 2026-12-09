@@ -704,6 +704,8 @@ sealed class MainForm : Form
 
     void SelectTab(int idx)
     {
+        // Philips Hue tab: if its lists are empty (e.g. the bridge wasn't ready when the window opened), reload them
+        if (idx < _tabList.Count && _tabList[idx].btn.Text == "Philips Hue" && _hueGroups.Items.Count == 0 && _s.HueAppKey != "") _ = LoadHueGroups();
         for (int i = 0; i < _tabList.Count; i++)
         {
             var (b, p) = _tabList[i];

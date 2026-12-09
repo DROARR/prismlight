@@ -263,15 +263,24 @@ public sealed class Engine : IDisposable
     readonly Dictionary<string, string> _hueSaved = new(); // light id → its state before PrismLight took it over
     DateTime _nextHueRetry = DateTime.MinValue;
 
-    /// <summary>At boot PrismLight often starts before the network can reach the Hue Bridge. Until the bridge has
-    /// answered once, keep retrying every 10 s (a rescan re-reads the bridge and rebuilds the layout).</summary>
+    /// <summary>At boot PrismLight often starts before the network can reach the Hue Bridge, or while the bridge itself is
+    /// still booting (it then answers with empty lists). Until every selected Hue room is really there, retry every 10 s;
+    /// after that, refresh every 5 minutes so renamed or changed rooms are picked up. (A rescan re-reads the bridge.)</summary>
     void RetryHueIfNeeded(Settings s)
     {
-        if (_hueLoaded || !s.HueEnabled || s.HueAppKey == "" || s.HueBridgeIp == "") return;
+        if (!s.HueEnabled || s.HueAppKey == "" || s.HueBridgeIp == "") return;
         if (s.HueGroups.Count == 0 && s.HueLights.Count == 0) return;
         if (DateTime.UtcNow < _nextHueRetry) return;
-        _nextHueRetry = DateTime.UtcNow.AddSeconds(10);
-        _rescan = true;
+        _nextHueRetry = DateTime.UtcNow.AddSeconds(_hueLoaded ? 300 : 10);
+        if (!_hueLoaded) { _rescan = true; return; }
+        // periodic check: only rebuild (which briefly re-takes the PC devices) if the rooms really changed
+        try
+        {
+            var cat = HueOutput.LoadGroupsAsync(s.HueBridgeIp, s.HueAppKey).GetAwaiter().GetResult();
+            static string Sig(IEnumerable<HueGroup> g) => string.Join(";", g.Select(x => x.Id + ":" + x.Name + ":" + string.Join(",", x.Lights)));
+            if (s.HueGroups.All(id => cat.Any(g => g.Id == id)) && Sig(cat) != Sig(_hueCatalog)) _rescan = true;
+        }
+        catch { /* bridge briefly unreachable: keep what we have */ }
     }
 
     void LoadHueCatalog(Settings s)
@@ -280,8 +289,20 @@ public sealed class Engine : IDisposable
         // test hook: PRISMLIGHT_TEST_HUE_FAIL_SECONDS=N makes the bridge look unreachable for the first N seconds (simulates boot)
         if (int.TryParse(Environment.GetEnvironmentVariable("PRISMLIGHT_TEST_HUE_FAIL_SECONDS"), out var failFor)
             && (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds < failFor) { _hueLoaded = false; return; }
-        try { _hueCatalog = HueOutput.LoadGroupsAsync(s.HueBridgeIp, s.HueAppKey).GetAwaiter().GetResult(); _hueLoaded = true; }
-        catch { _hueLoaded = false; /* bridge not reachable yet (e.g. network still starting after boot): retried below */ }
+        // test hook: PRISMLIGHT_TEST_HUE_EMPTY_SECONDS=N makes the bridge answer with no rooms for N seconds (bridge still booting)
+        if (int.TryParse(Environment.GetEnvironmentVariable("PRISMLIGHT_TEST_HUE_EMPTY_SECONDS"), out var emptyFor)
+            && (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds < emptyFor)
+        { _hueLoaded = s.HueGroups.Count == 0; _nextHueRetry = DateTime.UtcNow.AddSeconds(10); return; }
+        try
+        {
+            var cat = HueOutput.LoadGroupsAsync(s.HueBridgeIp, s.HueAppKey).GetAwaiter().GetResult();
+            // a bridge that is still booting answers with missing rooms: only accept a complete answer
+            bool complete = s.HueGroups.All(id => cat.Any(g => g.Id == id));
+            if (complete || cat.Count >= _hueCatalog.Count) _hueCatalog = cat;
+            _hueLoaded = complete;
+            if (!complete) _nextHueRetry = DateTime.UtcNow.AddSeconds(10);
+        }
+        catch { _hueLoaded = false; _nextHueRetry = DateTime.UtcNow.AddSeconds(10); /* bridge not reachable yet: retried */ }
     }
 
     /// <summary>Selected rooms/zones/areas, plus the hand-picked individual lights as their own pseudo-group.</summary>
