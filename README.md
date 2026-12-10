@@ -102,7 +102,7 @@ dotnet publish PrismLight -c Release -r win-x64 --self-contained false -p:Publis
 ```
 
 - `PrismLight.exe --selftest` renders every effect headlessly and writes `selftest.txt`
-- Settings are saved in `%APPDATA%\PrismLight\settings.json`
+- Settings are saved in `Documents\PrismLight\settings.json`. Older versions used `%APPDATA%`, and those settings move over automatically. Each save keeps a `settings.json.previous` backup.
 - To add an effect, subclass `Effect` in `PrismLight/Effects.cs` and register it in `EffectRegistry`
 
 ## License
