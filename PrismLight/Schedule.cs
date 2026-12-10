@@ -17,6 +17,10 @@ public sealed class Schedule
     /// <summary>Switch effect by date (first matching rule wins); outside every rule the section's own effect is used.</summary>
     public bool SeasonsEnabled { get; set; } = true;
     public List<SeasonRule> Seasons { get; set; } = SeasonRule.Defaults();
+    /// <summary>Everyday rotation (used when no date rule matches). Empty = the section's own effect.</summary>
+    public List<string> Rotation { get; set; } = new();
+    /// <summary>Minutes each effect runs before the next one in a rotation.</summary>
+    public int RotateMinutes { get; set; } = 15;
 }
 
 public sealed class SeasonRule
@@ -24,6 +28,10 @@ public sealed class SeasonRule
     public string From { get; set; } = "10-01";   // MM-dd
     public string To { get; set; } = "10-31";     // MM-dd (may wrap past New Year)
     public string Effect { get; set; } = "Halloween";
+    /// <summary>Several effects to rotate through on these dates (when empty, just <see cref="Effect"/>).</summary>
+    public List<string> Effects { get; set; } = new();
+    /// <summary>The usable effects of this rule, in order.</summary>
+    public List<string> Pool() => (Effects.Count > 0 ? Effects : new List<string> { Effect }).Where(Scheduler.Exists).ToList();
 
     public static List<SeasonRule> Defaults() => new()
     {
@@ -54,14 +62,18 @@ public sealed class SeasonRule
 /// <summary>Evaluates schedules: is a section on right now, which effect, and a human-readable status.</summary>
 public static class Scheduler
 {
+    public static bool Exists(string name) => EffectRegistry.All.Any(e => e.Name == name);
+
     public readonly record struct State(bool On, string? Effect, string Status);
 
     public static State Evaluate(Schedule sc, string baseEffect, double? lat, double? lon, DateTime now)
     {
-        string? effect = null;
-        if (sc.SeasonsEnabled)
-            effect = sc.Seasons.FirstOrDefault(r => r.Matches(now) && EffectRegistry.All.Any(e => e.Name == r.Effect))?.Effect;
-        string fx = effect ?? baseEffect;
+        // which effects are in play: a matching date rule wins, then the everyday rotation, else the section's own effect
+        List<string>? pool = null;
+        if (sc.SeasonsEnabled) pool = sc.Seasons.Select(r => r.Matches(now) ? r.Pool() : null).FirstOrDefault(p => p is { Count: > 0 });
+        if (pool == null) { var rot = sc.Rotation.Where(Exists).ToList(); if (rot.Count > 0) pool = rot; }
+        string? effect = pool == null ? null : pool[(int)((now - now.Date).TotalMinutes / Math.Max(1, sc.RotateMinutes)) % pool.Count];
+        string fx = (effect ?? baseEffect) + (pool is { Count: > 1 } ? $" (rotating {pool.Count})" : "");
         if (!sc.Enabled) return new State(true, effect, fx);
 
         bool needSun = sc.OnMode == "sunset" || sc.OffMode == "sunrise";

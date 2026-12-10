@@ -29,7 +29,7 @@ sealed class MainForm : Form
     readonly ComboBox _section = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 230, FlatStyle = FlatStyle.Flat };
     readonly ComboBox _devSection = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, FlatStyle = FlatStyle.Flat };
     readonly CheckBox _active = new() { Text = "On", AutoSize = true, Margin = new Padding(8, 9, 3, 3), Font = new Font("Segoe UI Semibold", 10f) };
-    readonly Label _schedStatus = new() { AutoSize = true, ForeColor = Accent, Margin = new Padding(8, 9, 3, 3) };
+    readonly Label _schedStatus = new() { AutoSize = true, ForeColor = Accent, Margin = new Padding(8, 9, 3, 3), UseMnemonic = false };
     Button? _schedBtn;
     string SectionName(int i) => i <= 0 ? "Main" : _s.Sections[i - 1].Name;
     // devices page
@@ -376,13 +376,37 @@ sealed class MainForm : Form
             Width = 560, Height = 200, BackgroundColor = Panel2, ForeColor = Color.Black, AllowUserToAddRows = true, AllowUserToDeleteRows = true,
             RowHeadersWidth = 24, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BorderStyle = BorderStyle.None
         };
-        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "From (MM-DD)", FillWeight = 25 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "To (MM-DD)", FillWeight = 25 });
-        var fxCol = new DataGridViewComboBoxColumn { HeaderText = "Effect", FillWeight = 50, FlatStyle = FlatStyle.Flat };
-        fxCol.Items.AddRange(EffectRegistry.All.Select(e => (object)e.Name).ToArray());
-        grid.Columns.Add(fxCol);
-        foreach (var r in sc.Seasons) grid.Rows.Add(r.From, r.To, EffectRegistry.All.Any(e => e.Name == r.Effect) ? r.Effect : null);
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "From (MM-DD)", FillWeight = 18 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "To (MM-DD)", FillWeight = 18 });
+        // effects as a list (several = rotate through them); edit with "Pick effects…" or type names separated by commas
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Effects (rotates if several)", FillWeight = 64 });
+        foreach (var r in sc.Seasons) grid.Rows.Add(r.From, r.To, string.Join(", ", r.Effects.Count > 0 ? r.Effects : new List<string> { r.Effect }));
         flow.Controls.Add(grid);
+        flow.Controls.Add(Btn("Pick effects for the selected row…", (_, _) =>
+        {
+            var row = grid.CurrentRow;
+            if (row == null) return;
+            if (row.IsNewRow) { int i = grid.Rows.Add("01-01", "01-01", ""); row = grid.Rows[i]; }
+            var picked = PickEffects(dlg, $"Effects for {row.Cells[0].Value}–{row.Cells[1].Value}", ParseEffects(row.Cells[2].Value as string));
+            if (picked != null) row.Cells[2].Value = string.Join(", ", picked);
+        }));
+
+        // everyday rotation + rotation speed
+        flow.Controls.Add(Header("Rotation"));
+        var everyday = new List<string>(sc.Rotation);
+        var everydayLbl = new Label { AutoSize = true, ForeColor = Dim, MaximumSize = new Size(560, 0) };
+        void ShowEveryday() => everydayLbl.Text = everyday.Count == 0
+            ? $"Other dates: the section's own effect ({sec.Effect})."
+            : "Other dates rotate: " + string.Join(", ", everyday);
+        ShowEveryday();
+        flow.Controls.Add(everydayLbl);
+        flow.Controls.Add(Btn("Pick everyday rotation…", (_, _) =>
+        {
+            var picked = PickEffects(dlg, "Everyday rotation (leave empty to use the section's own effect)", everyday);
+            if (picked != null) { everyday = picked; ShowEveryday(); }
+        }));
+        var rotMin = new NumericUpDown { Minimum = 1, Maximum = 240, Value = Math.Clamp(sc.RotateMinutes, 1, 240), Width = 60, BackColor = Panel2, ForeColor = Fg };
+        flow.Controls.Add(Row(Lbl("Switch to the next effect every"), rotMin, Lbl("minutes")));
 
         var ok = Btn("Save", (_, _) => dlg.DialogResult = DialogResult.OK);
         flow.Controls.Add(ok);
@@ -393,14 +417,48 @@ sealed class MainForm : Form
         sc.OnMode = onMode.SelectedIndex == 0 ? "sunset" : "time"; sc.OnTime = onTime.Value.ToString("HH:mm"); sc.OnOffsetMinutes = (int)onOff.Value;
         sc.OffMode = offMode.SelectedIndex == 1 ? "sunrise" : "time"; sc.OffTime = offTime.Value.ToString("HH:mm"); sc.OffOffsetMinutes = (int)offOff.Value;
         sc.SeasonsEnabled = seasons.Checked;
-        sc.Seasons = grid.Rows.Cast<DataGridViewRow>().Where(r => !r.IsNewRow && r.Cells[0].Value is string && r.Cells[2].Value is string)
-            .Select(r => new SeasonRule { From = ((string)r.Cells[0].Value).Trim(), To = ((string?)r.Cells[1].Value ?? (string)r.Cells[0].Value).Trim(), Effect = (string)r.Cells[2].Value })
+        sc.Seasons = grid.Rows.Cast<DataGridViewRow>()
+            .Where(r => !r.IsNewRow && r.Cells[0].Value is string && ParseEffects(r.Cells[2].Value as string).Count > 0)
+            .Select(r =>
+            {
+                var fx = ParseEffects(r.Cells[2].Value as string);
+                return new SeasonRule { From = ((string)r.Cells[0].Value).Trim(), To = ((string?)r.Cells[1].Value ?? (string)r.Cells[0].Value).Trim(), Effect = fx[0], Effects = fx };
+            })
             .ToList();
+        sc.Rotation = everyday;
+        sc.RotateMinutes = (int)rotMin.Value;
         if (double.TryParse(lat.Text, out var la2) && double.TryParse(lon.Text, out var lo2)) { _s.Latitude = la2; _s.Longitude = lo2; }
         _s.LocationName = city.SelectedIndex > 0 ? Cities.All[city.SelectedIndex - 1].Name : "";
         _changed();
         _engine.RecheckSchedules();
     }
+
+    /// <summary>"Christmas, Candy Cane" → known effect names (case-insensitive, unknown names dropped).</summary>
+    static List<string> ParseEffects(string? text) => (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(n => EffectRegistry.All.FirstOrDefault(e => e.Name.Equals(n, StringComparison.OrdinalIgnoreCase)).Name)
+        .OfType<string>().Distinct().ToList();
+
+    /// <summary>Tick-list of every effect (grouped like the Effects tab). Returns the ticked ones, or null if cancelled.</summary>
+    List<string>? PickEffects(IWin32Window owner, string title, List<string> current)
+    {
+        using var dlg = new Form
+        {
+            Text = title, BackColor = Bg, ForeColor = Fg, Font = Font, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
+            MinimizeBox = false, StartPosition = FormStartPosition.CenterParent, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
+        };
+        var flow = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
+        dlg.Controls.Add(flow);
+        flow.Controls.Add(new Label { AutoSize = true, ForeColor = Dim, Text = "Tick the effects to rotate through (they run in this list's order)." });
+        var list = new CheckedListBox { Width = 380, Height = 420, BackColor = Panel2, ForeColor = Fg, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+        foreach (var grp in EffectRegistry.All.GroupBy(e => e.Category).OrderBy(g => Array.IndexOf(EffectRegistry.CategoryOrder, g.Key)))
+            foreach (var (name, cat) in grp) list.Items.Add(new PickItem(name, cat), current.Contains(name));
+        flow.Controls.Add(list);
+        var ok = Btn("OK", (_, _) => dlg.DialogResult = DialogResult.OK);
+        flow.Controls.Add(ok); dlg.AcceptButton = ok;
+        if (dlg.ShowDialog(owner) != DialogResult.OK) return null;
+        return list.CheckedItems.Cast<PickItem>().Select(p => p.Name).ToList();
+    }
+    sealed record PickItem(string Name, string Category) { public override string ToString() => $"{Name}    ·  {Category}"; }
 
     string? Prompt(string title, string text, string value)
     {

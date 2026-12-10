@@ -86,15 +86,28 @@ public sealed class Settings : ILook
     /// <summary>Optional path to OpenRGB.exe; if set, PrismLight starts it as a hidden server when needed.</summary>
     public string OpenRgbExePath { get; set; } = "";
 
+    /// <summary>Settings live in Documents\PrismLight. AppData is avoided on purpose: when PrismLight is started from a
+    /// sandboxed (MSIX-packaged) app, Windows silently redirects AppData to a private copy, so the PrismLight that
+    /// Windows starts at sign-in would read different settings than the one you configured.</summary>
     public static string Folder => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PrismLight");
+        Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "PrismLight");
     static string FilePath => Path.Combine(Folder, "settings.json");
+    static string OldFilePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "PrismLight", "settings.json");
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     /// <summary>Why the last Load fell back to defaults (null when it read fine).</summary>
     public static string? LoadError { get; private set; }
 
-    public static Settings Load() => Load(FilePath);
+    public static Settings Load()
+    {
+        // one-time move from the old AppData location
+        if (!File.Exists(FilePath) && File.Exists(OldFilePath))
+            try { Directory.CreateDirectory(Folder); File.Copy(OldFilePath, FilePath); } catch { }
+        return Load(FilePath);
+    }
+
+    public static string SettingsPath => FilePath;
 
     public static Settings Load(string path, bool strict = false)
     {
@@ -125,8 +138,12 @@ public sealed class Settings : ILook
     {
         try
         {
+            // atomic save: write a temp file, then swap it in, so a crash or power cut can't leave half a file
             Directory.CreateDirectory(Folder);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+            string tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, Json));
+            if (File.Exists(FilePath)) File.Replace(tmp, FilePath, FilePath + ".previous", ignoreMetadataErrors: true);
+            else File.Move(tmp, FilePath);
         }
         catch { /* non-fatal */ }
     }

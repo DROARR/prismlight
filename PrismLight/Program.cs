@@ -34,6 +34,15 @@ static class Program
                 var st = Scheduler.Evaluate(sc, "Forest", 34.05, -118.24, now);
                 lines.Add($"{t}  on={st.On,-5}  effect={st.Effect ?? "(own: Forest)",-16} {st.Status}");
             }
+            var rot = new Schedule { Enabled = true, OnMode = "sunset", OffMode = "time", OffTime = "00:00", RotateMinutes = 15 };
+            rot.Seasons = new() { new SeasonRule { From = "11-25", To = "01-06", Effect = "Christmas", Effects = new() { "Christmas", "Candy Cane", "Holiday Lights" } } };
+            rot.Rotation = new() { "Forest", "Ocean" };
+            foreach (var t in new[] { "2026-12-09 18:00", "2026-12-09 18:15", "2026-12-09 18:30", "2026-12-09 18:45", "2026-08-10 21:00", "2026-08-10 21:15" })
+            {
+                var now = DateTime.Parse(t, System.Globalization.CultureInfo.InvariantCulture);
+                var st = Scheduler.Evaluate(rot, "Static", 37.77, -122.42, now);
+                lines.Add($"ROTATION {t}  effect={st.Effect,-16} {st.Status}");
+            }
             File.WriteAllLines(Path.Combine(AppContext.BaseDirectory, "schedtest.txt"), lines);
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "suntest.txt"),
                 $"LA {d:MMM d}: sunrise {Scheduler.Sun(d, 34.05, -118.24, false):h:mm tt}, sunset {Scheduler.Sun(d, 34.05, -118.24, true):h:mm tt}" + Environment.NewLine +
@@ -68,6 +77,7 @@ sealed class TrayApp : ApplicationContext
     public TrayApp(bool minimized)
     {
         try { Startup.MigrateRunKey(); } catch { }
+        try { Startup.EnsureStartMenuShortcut(); } catch { }
         // keep named Screen Sync levels in step with the current preset definitions
         if (ScreenSync.Levels.Contains(_s.ScreenSync.Intensity)) _s.ScreenSync.ApplyPreset(_s.ScreenSync.Intensity);
         _engine = new Engine(_s);
@@ -244,6 +254,23 @@ static class Startup
     }
 
     static string Esc(string s) => System.Security.SecurityElement.Escape(s)!;
+
+    /// <summary>Creates or refreshes the Start-menu shortcut so PrismLight is always findable there.</summary>
+    public static void EnsureStartMenuShortcut()
+    {
+        string exe = Environment.ProcessPath!;
+        string lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PrismLight.lnk");
+        var shellType = Type.GetTypeFromProgID("WScript.Shell");
+        if (shellType == null) return;
+        dynamic shell = Activator.CreateInstance(shellType)!;
+        dynamic sc = shell.CreateShortcut(lnk);
+        if (File.Exists(lnk) && string.Equals((string)sc.TargetPath, exe, StringComparison.OrdinalIgnoreCase)) return;
+        sc.TargetPath = exe;
+        sc.WorkingDirectory = Path.GetDirectoryName(exe);
+        sc.Description = "PrismLight – RGB and Philips Hue lighting";
+        sc.IconLocation = exe + ",0";
+        sc.Save();
+    }
 
     static int Schtasks(string args)
     {

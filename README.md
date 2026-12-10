@@ -40,6 +40,7 @@ Pick a section on the Effects tab (anything except Main) and click **Schedule…
 - **On:** at sunset (with an offset in minutes) or at a set time.
 - **Off:** at a set time or at sunrise. When a section turns off, its lights switch off once and are then left alone, so your Hue app and automations work normally until it turns back on.
 - **Effect by date:** for example Halloween in October, Christmas from Nov 25 to Jan 6, New Year's, Valentine's, St. Patrick's and Fourth of July. On other dates the section uses its own effect.
+- **Rotation:** a date rule can list several effects (Pick effects for the selected row), and the section cycles through them, for example Christmas, Candy Cane and Holiday Lights every 15 minutes. An everyday rotation covers all other dates.
 
 Sunset times are calculated on your PC from a city you pick in a built-in list (or coordinates you type). Your location is never sent anywhere.
 ## Setup
