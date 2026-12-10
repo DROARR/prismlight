@@ -15,7 +15,7 @@ public sealed class Schedule
     public string OffTime { get; set; } = "00:00";
     public int OffOffsetMinutes { get; set; }
     /// <summary>Switch effect by date (first matching rule wins); outside every rule the section's own effect is used.</summary>
-    public bool SeasonsEnabled { get; set; } = true;
+    public bool SeasonsEnabled { get; set; }   // off for new zones; turn on in Schedule…
     public List<SeasonRule> Seasons { get; set; } = SeasonRule.Defaults();
     /// <summary>Everyday rotation (used when no date rule matches). Empty = the section's own effect.</summary>
     public List<string> Rotation { get; set; } = new();

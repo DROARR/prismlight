@@ -31,14 +31,12 @@ sealed class MainForm : Form
     readonly CheckBox _active = new() { Text = "On", AutoSize = true, Margin = new Padding(8, 9, 3, 3), Font = new Font("Segoe UI Semibold", 10f) };
     readonly Label _schedStatus = new() { AutoSize = true, ForeColor = Accent, Margin = new Padding(8, 9, 3, 3), UseMnemonic = false };
     Button? _schedBtn;
-    string SectionName(int i) => i <= 0 ? "Main" : _s.Sections[i - 1].Name;
+    string SectionName(int i) => i <= 0 ? "Not in a zone" : _s.Sections[i - 1].Name;
     // devices page
     readonly CheckedListBox _devices = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
     // hue page
     readonly TextBox _hueIp = new() { Width = 160 };
-    readonly CheckedListBox _hueGroups = new() { Height = 220, Width = 520, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
     readonly Label _hueStatus = new() { AutoSize = true, MaximumSize = new Size(600, 0), ForeColor = Accent, Margin = new Padding(3, 8, 3, 3) };
-    readonly CheckedListBox _hueLights = new() { Height = 110, Width = 420, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
     readonly CheckBox _hueOn = Check("Send PrismLight effects to the ticked Hue rooms, areas and lights");
     readonly Label _hueMsg = new() { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Dim };
     // settings page
@@ -123,60 +121,72 @@ sealed class MainForm : Form
         _reverse.CheckedChanged += (_, _) => { if (!_syncing) { L.ReverseDirection = _reverse.Checked; _changed(); } };
         _repeat.CheckedChanged += (_, _) => { if (!_syncing) { L.RepeatPerDevice = _repeat.Checked; _changed(); } };
 
-        // section bar: every control on this tab edits the chosen section
+        // zone bar: every control on this tab edits the chosen zone
         var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, Padding = new Padding(0, 0, 0, 6) };
-        bar.Controls.Add(new Label { Text = "Section:", AutoSize = true, Margin = new Padding(3, 8, 3, 3), Font = new Font("Segoe UI Semibold", 10f) });
+        bar.Controls.Add(new Label { Text = "Zone:", AutoSize = true, Margin = new Padding(3, 8, 3, 3), Font = new Font("Segoe UI Semibold", 10f) });
         _section.BackColor = Panel2; _section.ForeColor = Fg;
-        _section.SelectedIndexChanged += (_, _) => { if (_syncing) return; _sec = _section.SelectedIndex; SyncFromSettings(); };
+        _section.SelectedIndexChanged += (_, _) => { if (_syncing) return; _sec = _section.SelectedIndex + 1; SyncFromSettings(); };
         bar.Controls.Add(_section);
-        _active.CheckedChanged += (_, _) => { if (_syncing) return; L.Active = _active.Checked; _changed(); RefreshSectionLists(); };
+        _active.CheckedChanged += (_, _) => { if (_syncing || _sec == 0) return; L.Active = _active.Checked; _changed(); RefreshSectionLists(); };
         bar.Controls.Add(_active);
-        bar.Controls.Add(Btn("+ New section", (_, _) => NewSection()));
+        bar.Controls.Add(Btn("+ New zone", (_, _) => NewSection()));
         bar.Controls.Add(Btn("Rename", (_, _) => RenameSection()));
         bar.Controls.Add(Btn("Delete", (_, _) => DeleteSection()));
-        bar.Controls.Add(Btn("Lights…", (_, _) => EditSectionLights()));
+        bar.Controls.Add(Btn("Lights…", (_, _) => { if (_sec > 0) EditSectionLights(); }));
         _schedBtn = Btn("Schedule…", (_, _) => EditSchedule());
         bar.Controls.Add(_schedBtn);
         bar.Controls.Add(_schedStatus);
+        _rightPanel = right;
 
         page.Controls.Add(right); page.Controls.Add(_effects); page.Controls.Add(bar);
         return page;
     }
+    Control? _rightPanel;
 
-    /// <summary>Shows a section on the Effects tab (used by --section NAME --show).</summary>
+    /// <summary>Opens a tab by its name (used by --tab NAME).</summary>
+    public void SelectTabByName(string name)
+    {
+        int i = _tabList.FindIndex(t => t.btn.Text.StartsWith(name, StringComparison.OrdinalIgnoreCase) || t.btn.Text.Contains(name, StringComparison.OrdinalIgnoreCase));
+        if (i >= 0) SelectTab(i);
+    }
+
+    /// <summary>Shows a zone on the Effects tab (used by --section NAME --show). Index 1 = first zone.</summary>
     public void SelectSection(int index)
     {
-        _sec = Math.Clamp(index, 0, _s.Sections.Count);
+        _sec = _s.Sections.Count == 0 ? 0 : Math.Clamp(index, 1, _s.Sections.Count);
         RefreshSectionLists(); SyncFromSettings(); SelectTab(0);
     }
 
+    /// <summary>Zone dropdowns everywhere list exactly the zones you've built — nothing more, nothing less.</summary>
     void RefreshSectionLists()
     {
         bool was = _syncing; _syncing = true;
-        var names = Enumerable.Range(0, _s.Sections.Count + 1)
-            .Select(i => (i == 0 ? "Main (everything not in another section)" : _s.Sections[i - 1].Name) + (_s.LookAt(i).Active ? "" : "   — off")).ToArray();
+        var names = _s.Sections.Select(z => z.Name + (z.Active ? "" : "   — off")).ToArray();
         _section.Items.Clear(); _section.Items.AddRange(names);
-        _sec = Math.Clamp(_sec, 0, _s.Sections.Count);
-        _section.SelectedIndex = _sec;
+        _sec = _s.Sections.Count == 0 ? 0 : Math.Clamp(_sec == 0 ? 1 : _sec, 1, _s.Sections.Count);
+        _section.SelectedIndex = _sec - 1;
+        _section.Enabled = _s.Sections.Count > 0;
         _devSection.Items.Clear(); _devSection.Items.AddRange(Enumerable.Range(0, _s.Sections.Count + 1).Select(SectionName).ToArray());
+        _hueZonePick.Items.Clear(); _hueZonePick.Items.AddRange(names);
+        _hueZonePick.Enabled = _s.Sections.Count > 0;
+        if (_sec > 0) _hueZonePick.SelectedIndex = _sec - 1;
         _syncing = was;
     }
 
     void NewSection()
     {
-        var name = Prompt("New section", "Name for the new section (e.g. Outside, Guest Room):", "Outside");
+        var name = Prompt("New zone", "Name for the new zone (e.g. PC, Outside, Guest Room):", _s.Sections.Count == 0 ? "PC" : "");
         if (string.IsNullOrWhiteSpace(name)) return;
         _s.Sections.Add(new Section { Name = name.Trim() });
         _sec = _s.Sections.Count;
         _changed(); RefreshSectionLists(); SyncFromSettings(); RefreshDevices();
-        MessageBox.Show(this, $"Section \"{name.Trim()}\" created.\n\nNow open the Devices tab, select the devices or Hue rooms that belong to it, and set their Section to \"{name.Trim()}\".",
-            "PrismLight", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        EditSectionLights(); // straight to choosing its lights
     }
 
     void RenameSection()
     {
-        if (_sec == 0) { MessageBox.Show(this, "The Main section can't be renamed.", "PrismLight"); return; }
-        var name = Prompt("Rename section", "New name:", _s.Sections[_sec - 1].Name);
+        if (_sec == 0) { MessageBox.Show(this, "Create a zone first with + New zone.", "PrismLight"); return; }
+        var name = Prompt("Rename zone", "New name:", _s.Sections[_sec - 1].Name);
         if (string.IsNullOrWhiteSpace(name)) return;
         _s.Sections[_sec - 1].Name = name.Trim();
         _changed(); RefreshSectionLists(); RefreshDevices();
@@ -184,12 +194,13 @@ sealed class MainForm : Form
 
     void DeleteSection()
     {
-        if (_sec == 0) { MessageBox.Show(this, "The Main section can't be deleted.", "PrismLight"); return; }
+        if (_sec == 0) return;
         var sec = _s.Sections[_sec - 1];
-        if (MessageBox.Show(this, $"Delete section \"{sec.Name}\"? Its devices go back to the Main section.", "PrismLight",
+        if (MessageBox.Show(this, $"Delete zone \"{sec.Name}\"? Its lights are let go (Hue lights go back to the Hue app).", "PrismLight",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        foreach (var key in sec.Devices.Where(k => k.StartsWith("hue:", StringComparison.Ordinal))) _s.HueGroups.Remove(key[4..]);
         _s.Sections.RemoveAt(_sec - 1);
-        _sec = 0;
+        _sec = Math.Min(_sec, _s.Sections.Count);
         _changed(); RefreshSectionLists(); SyncFromSettings(); RefreshDevices();
     }
 
@@ -230,10 +241,8 @@ sealed class MainForm : Form
         flow.Controls.Add(new Label
         {
             AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Dim,
-            Text = _sec == 0
-                ? "Tick what the Main section controls. Unticked PC parts are left alone; unticked Hue rooms go back to the Hue app."
-                : $"Tick what belongs in \"{secName}\". Unticked PC parts go back to Main; unticked Hue rooms go back to the Hue app.\n" +
-                  "A Hue light that's in several ticked rooms/zones follows whichever comes first in the Devices order (⚠ marks these)."
+            Text = $"Tick what belongs in zone \"{secName}\". Unticked lights are left alone (Hue rooms go back to the Hue app).\n" +
+                   "A Hue light that's in several ticked Hue rooms follows whichever comes first in the Devices order (⚠ marks these)."
         });
         CheckedListBox List(int h) => new() { Width = 560, Height = h, BackColor = Panel2, ForeColor = Fg, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
 
@@ -274,8 +283,7 @@ sealed class MainForm : Form
             if (want && !was) AssignToSection(it.Key, _sec);
             else if (!want && was)
             {
-                if (_sec == 0) { if (!_s.DisabledDevices.Contains(it.Key)) _s.DisabledDevices.Add(it.Key); } // Main: stop controlling it
-                else AssignToSection(it.Key, 0);                                                              // others: back to Main
+                AssignToSection(it.Key, 0); // out of the zone: no longer controlled
             }
         }
         bool anyHue = false;
@@ -330,7 +338,7 @@ sealed class MainForm : Form
         }
         NumericUpDown Offset(int v) => new() { Minimum = -180, Maximum = 180, Value = Math.Clamp(v, -180, 180), Width = 60, BackColor = Panel2, ForeColor = Fg };
 
-        var enabled = Check("Turn this section on and off on a schedule"); enabled.Checked = sc.Enabled; flow.Controls.Add(enabled);
+        var enabled = Check("Turn this zone on and off on a schedule"); enabled.Checked = sc.Enabled; flow.Controls.Add(enabled);
 
         var onMode = Combo("At sunset", "At a set time"); onMode.SelectedIndex = sc.OnMode == "sunset" ? 0 : 1;
         var onTime = Time(sc.OnTime); var onOff = Offset(sc.OnOffsetMinutes);
@@ -341,7 +349,7 @@ sealed class MainForm : Form
         void SyncTimes() { onTime.Enabled = onMode.SelectedIndex == 1; offTime.Enabled = offMode.SelectedIndex == 0; }
         onMode.SelectedIndexChanged += (_, _) => SyncTimes(); offMode.SelectedIndexChanged += (_, _) => SyncTimes(); SyncTimes();
         flow.Controls.Add(new Label { AutoSize = true, ForeColor = Dim, MaximumSize = new Size(560, 0),
-            Text = "Offset moves the time, e.g. -15 = 15 minutes before sunset. When the section turns off, its lights switch off once " +
+            Text = "Offset moves the time, e.g. -15 = 15 minutes before sunset. When the zone turns off, its lights switch off once " +
                    "and are then left alone, so your Hue app and automations work normally until it turns back on." });
 
         // location for sunset / sunrise (never sent anywhere)
@@ -369,7 +377,7 @@ sealed class MainForm : Form
 
         // effect by date
         flow.Controls.Add(Header("Effect by date"));
-        var seasons = Check("Switch effect by date (first matching row wins; other dates use the section's own effect)");
+        var seasons = Check("Switch effect by date (first matching row wins; other dates use the zone's own effect)");
         seasons.Checked = sc.SeasonsEnabled; flow.Controls.Add(seasons);
         var grid = new DataGridView
         {
@@ -396,13 +404,13 @@ sealed class MainForm : Form
         var everyday = new List<string>(sc.Rotation);
         var everydayLbl = new Label { AutoSize = true, ForeColor = Dim, MaximumSize = new Size(560, 0) };
         void ShowEveryday() => everydayLbl.Text = everyday.Count == 0
-            ? $"Other dates: the section's own effect ({sec.Effect})."
+            ? $"Other dates: the zone's own effect ({sec.Effect})."
             : "Other dates rotate: " + string.Join(", ", everyday);
         ShowEveryday();
         flow.Controls.Add(everydayLbl);
         flow.Controls.Add(Btn("Pick everyday rotation…", (_, _) =>
         {
-            var picked = PickEffects(dlg, "Everyday rotation (leave empty to use the section's own effect)", everyday);
+            var picked = PickEffects(dlg, "Everyday rotation (leave empty to use the zone's own effect)", everyday);
             if (picked != null) { everyday = picked; ShowEveryday(); }
         }));
         var rotMin = new NumericUpDown { Minimum = 1, Maximum = 240, Value = Math.Clamp(sc.RotateMinutes, 1, 240), Width = 60, BackColor = Panel2, ForeColor = Fg };
@@ -481,7 +489,7 @@ sealed class MainForm : Form
         side.Controls.Add(Btn("▼ Move down", (_, _) => MoveDevice(1)));
         side.Controls.Add(Btn("⟳ Rescan", (_, _) => _engine.Rescan()));
         side.Controls.Add(Btn("LED counts…", (_, _) => EditZoneSizes()));
-        side.Controls.Add(new Label { Text = "Section:", AutoSize = true, Margin = new Padding(3, 14, 3, 0) });
+        side.Controls.Add(new Label { Text = "Zone:", AutoSize = true, Margin = new Padding(3, 14, 3, 0) });
         _devSection.BackColor = Panel2; _devSection.ForeColor = Fg;
         _devSection.SelectedIndexChanged += (_, _) => { if (!_syncing) AssignSelectedDevice(_devSection.SelectedIndex); };
         side.Controls.Add(_devSection);
@@ -513,11 +521,8 @@ sealed class MainForm : Form
         page.Controls.Add(new Label
         {
             AutoSize = true, MaximumSize = new Size(640, 0), ForeColor = Dim,
-            Text = "Tick rooms, zones or entertainment areas below. Each one becomes a device on the Devices tab, so you can " +
-                   "order them and effects travel through your house (PC → Game Room → Stair Case → …).\n" +
-                   "• Entertainment area: streamed ~25×/s like Hue Sync — smooth for any effect (one area at a time; stop Hue Sync first).\n" +
-                   "• Rooms and zones: share the bridge's ~10 updates/s — best with slow effects like Aurora, Lava Lamp or Ocean.\n" +
-                   "Prefer keeping Hue Sync? Untick everything and use the \"Screen Ambient (Hue Sync match)\" effect instead."
+            Text = "Pick one of your zones below and tick the Hue rooms that belong to it. Entertainment areas stream smoothly like Hue Sync (one at a time); " +
+                   "rooms and zones update more slowly, so they suit calm effects."
         });
         page.Controls.Add(Header("Hue Bridge"));
         var row = new FlowLayoutPanel { AutoSize = true };
@@ -559,32 +564,122 @@ sealed class MainForm : Form
         if (_s.HueAppKey != "" && _s.HueClientKey == "")
             _hueMsg.Text = "To stream entertainment areas smoothly, press the button on the bridge and click Pair again.";
 
-        page.Controls.Add(Header("Rooms, zones and entertainment areas"));
-        _hueGroups.BackColor = Panel2; _hueGroups.ForeColor = Fg;
-        _hueGroups.ItemCheck += (_, _) => BeginInvoke(() =>
+        page.Controls.Add(Header("Zone"));
+        var zp = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        _hueZonePick.BackColor = Panel2; _hueZonePick.ForeColor = Fg;
+        _hueZonePick.SelectedIndexChanged += (_, _) => { if (_syncing) return; _sec = _hueZonePick.SelectedIndex + 1; RefreshSectionLists(); SyncFromSettings(); ShowZone(); };
+        zp.Controls.Add(_hueZonePick);
+        zp.Controls.Add(Btn("+ New zone", (_, _) => { NewSection(); ShowZone(); }));
+        page.Controls.Add(zp);
+        page.Controls.Add(_zoneInfo);
+        _hueRooms.BackColor = Panel2; _hueRooms.ForeColor = Fg;
+        _hueRooms.ItemCheck += (_, e) =>
         {
-            if (_syncing) return;
-            var now = _hueGroups.CheckedItems.Cast<HueGroupItem>().Select(h => h.Group.Id).ToList();
-            foreach (var added in now.Except(_s.HueGroups)) AssignToSection("hue:" + added, _sec); // joins the section being viewed
-            foreach (var removed in _s.HueGroups.Except(now)) foreach (var sec in _s.Sections) sec.Devices.Remove("hue:" + removed);
-            _s.HueGroups = now; _changed(); RefreshDevices();
-        });
-        page.Controls.Add(_hueGroups);
+            if (_syncing) return; // ticks made while the list is being filled are not user changes
+            int idx = e.Index; bool on = e.NewValue == CheckState.Checked;
+            BeginInvoke(() => SetRoomInZone(idx, on));
+        };
+        _hueRooms.SelectedIndexChanged += (_, _) => ShowRoomDetails();
+        page.Controls.Add(_hueRooms);
+        var fr = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        fr.Controls.Add(Btn("Flash selected room", async (_, _) =>
+        {
+            if (_hueRooms.SelectedItem is not HueGroupItem it) { _zoneWarn.Text = "Click a room in the list first."; return; }
+            _zoneWarn.Text = "Blinking " + it.Group.Name + "…";
+            try { await HueOutput.FlashGroupAsync(_s.HueBridgeIp, _s.HueAppKey, it.Group.Id); } catch { }
+            ShowRoomDetails();
+        }));
+        page.Controls.Add(fr);
+        page.Controls.Add(_zoneWarn);
+        page.Controls.Add(_zoneSummary);
 
-        page.Controls.Add(Header("Extra individual lights (optional)"));
-        _hueLights.BackColor = Panel2; _hueLights.ForeColor = Fg;
-        _hueLights.ItemCheck += (_, _) => BeginInvoke(() =>
-        {
-            if (_syncing) return;
-            _s.HueLights = _hueLights.CheckedItems.Cast<HueItem>().Select(h => h.Id).ToList(); _changed();
-        });
-        page.Controls.Add(_hueLights);
         page.Controls.Add(Btn("Reload from bridge", async (_, _) => await LoadHueGroups()));
         _hueOn.CheckedChanged += (_, _) => { if (!_syncing) { _s.HueEnabled = _hueOn.Checked; _changed(); } };
         page.Controls.Add(_hueOn);
         page.Controls.Add(_hueStatus);
         if (_s.HueAppKey != "") _ = LoadHueGroups();
         return page;
+    }
+
+    // ───────── Philips Hue tab: pick one of YOUR zones, tick the Hue rooms that belong to it ─────────
+    readonly ComboBox _hueZonePick = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 280, FlatStyle = FlatStyle.Flat };
+    readonly CheckedListBox _hueRooms = new() { Width = 600, Height = 220, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+    readonly Label _zoneInfo = new() { AutoSize = true, ForeColor = Dim, Margin = new Padding(3, 6, 3, 3), MaximumSize = new Size(600, 0), UseMnemonic = false };
+    readonly Label _zoneWarn = new() { AutoSize = true, ForeColor = Color.FromArgb(255, 190, 80), MaximumSize = new Size(600, 0), UseMnemonic = false };
+    readonly Label _zoneSummary = new() { AutoSize = true, ForeColor = Accent, MaximumSize = new Size(600, 0), Margin = new Padding(3, 10, 3, 3), UseMnemonic = false };
+    List<HueGroup> _zones = new();
+
+    void ShowZone()
+    {
+        bool was = _syncing; _syncing = true;
+        int keepSel = _hueRooms.SelectedIndex;
+        _hueRooms.Items.Clear();
+        if (_s.Sections.Count == 0) _zoneInfo.Text = "You haven't built any zones yet. Click + New zone to create one, then tick its Hue rooms here.";
+        else if (_s.HueAppKey == "") _zoneInfo.Text = "Pair your Hue Bridge above to see its rooms.";
+        else
+        {
+            _zoneInfo.Text = $"Tick the Hue rooms, zones and entertainment areas that belong to \"{SectionName(_sec)}\". " +
+                             "Entertainment areas stream smoothly; rooms and zones update more slowly.";
+            foreach (var g in _zones)
+            {
+                int owner = _s.HueGroups.Contains(g.Id) ? _s.SectionOf(g.Key) : 0;
+                string usedBy = owner > 0 && owner != _sec ? SectionName(owner) : "";
+                _hueRooms.Items.Add(new HueGroupItem(g, _s.HueClientKey != "", usedBy), owner == _sec && _sec > 0);
+            }
+            if (keepSel >= 0 && keepSel < _hueRooms.Items.Count) _hueRooms.SelectedIndex = keepSel;
+        }
+        _hueRooms.Enabled = _s.Sections.Count > 0;
+        var used = _zones.Where(z => _s.HueGroups.Contains(z.Id) && _s.SectionOf(z.Key) > 0)
+                         .Select(z => $"{z.Name} → {SectionName(_s.SectionOf(z.Key))}").ToList();
+        _zoneSummary.Text = used.Count == 0 ? "No Hue rooms are in a zone yet." : "In zones:  " + string.Join("   ·   ", used);
+        _syncing = was;
+        ShowRoomDetails();
+    }
+
+    void ShowRoomDetails()
+    {
+        if (_hueRooms.SelectedItem is not HueGroupItem it) { _zoneWarn.Text = ""; return; }
+        var g = it.Group;
+        string lights = string.Join(", ", g.Lights.Select(l => g.LightNames.GetValueOrDefault(l, "Light " + l)));
+        string warn = OverlapText(g);
+        _zoneWarn.Text = $"{g.Name}: {lights}" + (warn == "" ? "" : "\n" + warn) +
+                         (it.UsedBy != "" ? $"\nThis room is in zone \"{it.UsedBy}\"; ticking it here moves it to \"{SectionName(_sec)}\"." : "");
+    }
+
+    /// <summary>Warns when some of a room's lights are already run by another room (first in the device order wins).</summary>
+    string OverlapText(HueGroup g)
+    {
+        var owner = new Dictionary<string, HueGroup>();
+        foreach (var z in _zones.Where(z => _s.HueGroups.Contains(z.Id))
+                                .OrderBy(z => { int o = _s.DeviceOrder.IndexOf(z.Key); return o < 0 ? int.MaxValue : o; }))
+            foreach (var l in z.Lights) owner.TryAdd(l, z);
+        var others = g.Lights.Where(l => owner.TryGetValue(l, out var o) && o.Id != g.Id).Select(l => owner[l].Name).Distinct().ToList();
+        int shared = g.Lights.Count(l => owner.TryGetValue(l, out var o) && o.Id != g.Id);
+        if (shared == 0) return "";
+        return shared == g.Lights.Count
+            ? $"⚠ All of its lights are already run by {string.Join(", ", others)}."
+            : $"⚠ {shared} of its {g.Lights.Count} lights are run by {string.Join(", ", others)}.";
+    }
+
+    void SetRoomInZone(int index, bool inZone)
+    {
+        if (_sec == 0 || index < 0 || index >= _hueRooms.Items.Count) return;
+        var g = ((HueGroupItem)_hueRooms.Items[index]).Group;
+        bool already = _s.HueGroups.Contains(g.Id) && _s.SectionOf(g.Key) == _sec;
+        if (already == inZone) return; // nothing changed
+        if (inZone)
+        {
+            if (!_s.HueGroups.Contains(g.Id)) _s.HueGroups.Add(g.Id);
+            AssignToSection(g.Key, _sec);
+            _s.HueEnabled = true;
+        }
+        else
+        {
+            _s.HueGroups.Remove(g.Id);                                       // hand it back to the Hue app
+            foreach (var sec in _s.Sections) sec.Devices.Remove(g.Key);
+        }
+        _changed(); RefreshDevices();
+        ShowZone();
     }
 
     async Task LoadHueGroups()
@@ -595,11 +690,9 @@ sealed class MainForm : Form
             var groups = await HueOutput.LoadGroupsAsync(_s.HueBridgeIp, _s.HueAppKey);
             var lights = await HueOutput.ListLightsAsync(_s.HueBridgeIp, _s.HueAppKey);
             _syncing = true;
-            _hueGroups.Items.Clear();
-            foreach (var g in groups) _hueGroups.Items.Add(new HueGroupItem(g, _s.HueClientKey != ""), _s.HueGroups.Contains(g.Id));
-            _hueLights.Items.Clear();
-            foreach (var (id, name) in lights.OrderBy(l => l.Name)) _hueLights.Items.Add(new HueItem(id, name), _s.HueLights.Contains(id));
+            _zones = groups;
             _syncing = false;
+            ShowZone();
             if (groups.Count == 0) _hueMsg.Text = "No rooms or zones with colour lights found on that bridge.";
         }
         catch (Exception ex) { _syncing = false; _hueMsg.Text = "Couldn't reach the bridge: " + ex.Message; }
@@ -705,6 +798,9 @@ sealed class MainForm : Form
         _reverse.Checked = L.ReverseDirection;
         _repeat.Checked = L.RepeatPerDevice;
         _active.Checked = L.Active;
+        // nothing to edit until a zone exists
+        _effects.Enabled = _sec > 0; _active.Enabled = _sec > 0;
+        if (_rightPanel != null) _rightPanel.Enabled = _sec > 0;
         SyncScreenPanel();
         _hueIp.Text = _s.HueBridgeIp; _hueOn.Checked = _s.HueEnabled;
         _orgbPath.Text = _s.OpenRgbExePath; _fps.Value = Math.Clamp(_s.Fps, 5, 60);
@@ -763,7 +859,8 @@ sealed class MainForm : Form
     void SelectTab(int idx)
     {
         // Philips Hue tab: if its lists are empty (e.g. the bridge wasn't ready when the window opened), reload them
-        if (idx < _tabList.Count && _tabList[idx].btn.Text == "Philips Hue" && _hueGroups.Items.Count == 0 && _s.HueAppKey != "") _ = LoadHueGroups();
+        if (idx < _tabList.Count && _tabList[idx].btn.Text == "Philips Hue" && _zones.Count == 0 && _s.HueAppKey != "") _ = LoadHueGroups();
+        else if (idx < _tabList.Count && _tabList[idx].btn.Text == "Philips Hue") ShowZone();
         for (int i = 0; i < _tabList.Count; i++)
         {
             var (b, p) = _tabList[i];
@@ -842,10 +939,9 @@ sealed class MainForm : Form
         if (keep >= 0 && keep < _devices.Items.Count) _devices.SelectedIndex = keep;
     }
     sealed record HueItem(string Id, string Name) { public override string ToString() => Name; }
-    sealed record HueGroupItem(HueGroup Group, bool CanStream)
+    sealed record HueGroupItem(HueGroup Group, bool CanStream, string UsedBy = "")
     {
-        public override string ToString() => $"{Group.Label}   ({Group.Lights.Count} lights" +
-            (Group.Type == "Entertainment" ? (CanStream ? ", streams smoothly)" : ", re-pair to stream)") : ")");
+        public override string ToString() => $"{Group.Label}  ({Group.Lights.Count} lights)" + (UsedBy == "" ? "" : $"   ✓ {UsedBy}");
     }
 }
 

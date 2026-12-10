@@ -23,24 +23,31 @@ By default one effect **flows across the chain** of devices in the order you cho
 
 Every effect has speed, brightness, two colours and a reverse option. You can also switch effects and brightness from the tray icon's right-click menu. A live preview shows every device, and a demo layout lets you browse effects before any hardware is connected.
 
-## Sections: separate lights, separate settings
+## Zones: build your own groups of lights
 
-Run different effects on different groups of lights at the same time, for example **Christmas on the outside lights** while the **PC and Guest Room run Sunset Beach**.
+PrismLight starts with **no zones**. A zone is a group of lights you build and name, such as "PC", "Outside" or "Guest Room". Each zone runs its own effect, colours, speed, brightness and schedule, all at the same time, for example **Christmas on the outside lights** while the **PC runs Sunset Beach**.
 
-1. On the **Effects** tab, click **+ New section** and give it a name, such as "Outside".
-2. On the **Devices** tab, select a device or Hue room and set its **Section**.
-3. Back on the **Effects** tab, pick the section at the top. The effect, colours, speed, brightness and Repeat switch then apply to that section only.
+1. On the **Effects** tab, click **+ New zone** and give it a name.
+2. Tick the lights that belong to it:
+   - **PC parts:** use **Lights…**.
+   - **Hue rooms:** on the **Philips Hue** tab, pick the same zone and tick its rooms, zones or entertainment areas.
+3. On the **Effects** tab, pick the zone and choose its effect.
 
-Anything not assigned to a section stays in **Main**. Every section has an **On** switch (next to the section picker, at the top of the tray menu, or `--section NAME --on|--off|--toggle`). Switching a section off makes PrismLight let go of its lights completely: Hue streaming stops and the lights fade back to how they were before PrismLight took them over, so the Hue app, switches and automations work normally. Handy for a "Gaming" section that follows the screen only while you play. The tray menu gets a submenu per section, and the command line takes `--section NAME`, for example `PrismLight.exe --section Outside --effect Halloween`. A Hue light can only be in one section; if it's in several ticked groups, the first group in the device order wins.
+How zones behave:
+- **The same list everywhere:** every zone dropdown shows exactly the zones you've built.
+- **Lights not in any zone are left alone.**
+- **On/off switch:** every zone has an **On** switch, next to the zone picker, at the top of the tray menu, or `--zone NAME --on|--off|--toggle` from the command line. Switching a zone off makes PrismLight let go of its lights completely: Hue streaming stops and the lights fade back to how they were before PrismLight took them over.
+- **Tray and command line:** the tray menu has a submenu per zone, and the command line takes `--zone NAME`, for example `PrismLight.exe --zone Outside --effect Halloween`.
+- **Shared Hue lights:** a Hue light can only be in one zone. If it's in several ticked Hue rooms, the first one in the device order wins (⚠ marks these).
 
 ### Schedules
 
-Pick a section on the Effects tab (anything except Main) and click **Schedule…**:
+Pick a zone on the Effects tab and click **Schedule…**:
 
 - **On:** at sunset (with an offset in minutes) or at a set time.
-- **Off:** at a set time or at sunrise. When a section turns off, its lights switch off once and are then left alone, so your Hue app and automations work normally until it turns back on.
-- **Effect by date:** for example Halloween in October, Christmas from Nov 25 to Jan 6, New Year's, Valentine's, St. Patrick's and Fourth of July. On other dates the section uses its own effect.
-- **Rotation:** a date rule can list several effects (Pick effects for the selected row), and the section cycles through them, for example Christmas, Candy Cane and Holiday Lights every 15 minutes. An everyday rotation covers all other dates.
+- **Off:** at a set time or at sunrise. When a zone turns off, its lights switch off once and are then left alone, so your Hue app and automations work normally until it turns back on.
+- **Effect by date:** off for new zones. Turn it on for things like Halloween in October, Christmas from Nov 25 to Jan 6, New Year's, Valentine's, St. Patrick's and Fourth of July. On other dates the zone uses its own effect.
+- **Rotation:** a date rule can list several effects (*Pick effects for the selected row*), and the zone cycles through them, for example Christmas, Candy Cane and Holiday Lights every 15 minutes. An everyday rotation covers all other dates.
 
 Sunset times are calculated on your PC from a city you pick in a built-in list (or coordinates you type). Your location is never sent anywhere.
 ## Setup

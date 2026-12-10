@@ -113,6 +113,16 @@ public sealed class HueOutput : IDisposable
         }
     }
 
+    /// <summary>Makes every light in a room/zone blink for a few seconds so you can see which lights it contains.</summary>
+    public static async Task FlashGroupAsync(string ip, string key, string groupId)
+    {
+        await Http.PutAsync($"http://{ip}/api/{key}/groups/{groupId}/action",
+            new StringContent("{\"alert\":\"lselect\"}", Encoding.UTF8, "application/json"));
+        await Task.Delay(6000);
+        await Http.PutAsync($"http://{ip}/api/{key}/groups/{groupId}/action",
+            new StringContent("{\"alert\":\"none\"}", Encoding.UTF8, "application/json"));
+    }
+
     public static async Task<List<(string Id, string Name)>> ListLightsAsync(string ip, string key)
     {
         var obj = JsonNode.Parse(await Http.GetStringAsync($"http://{ip}/api/{key}/lights")) as JsonObject;

@@ -23,13 +23,13 @@ public sealed class Section : ILook
     public string Name { get; set; } = "Section";
     /// <summary>Device keys (OpenRGB "name|location" or "hue:<groupId>") that belong to this section.</summary>
     public List<string> Devices { get; set; } = new();
-    public string Effect { get; set; } = "Holiday Lights";
+    public string Effect { get; set; } = "Rainbow Wave";
     public int Speed { get; set; } = 50;
     public int Brightness { get; set; } = 100;
     public int Color1 { get; set; } = unchecked((int)0xFFFF7A00);
     public int Color2 { get; set; } = unchecked((int)0xFF8A2BE2);
     public bool ReverseDirection { get; set; }
-    public bool RepeatPerDevice { get; set; } = true;
+    public bool RepeatPerDevice { get; set; }
     public bool Active { get; set; } = true;
     public Schedule Schedule { get; set; } = new();
 }
@@ -57,6 +57,9 @@ public sealed class Settings : ILook
     public Dictionary<string, int> ZoneSizes { get; set; } = new();
     /// <summary>Screen Ambient intensity, colour and display settings (like Hue Sync).</summary>
     public ScreenSync ScreenSync { get; set; } = new();
+    /// <summary>true once settings use the zones model: only lights inside a zone are controlled (no "Main" catch-all).
+    /// New installs start this way with no zones; older settings migrate once (Main becomes a zone named "PC").</summary>
+    public bool ZonesV2 { get; set; }
     /// <summary>Extra sections, each run separately. Devices not in any of them belong to the Main section.</summary>
     public List<Section> Sections { get; set; } = new();
     /// <summary>Location for sunset/sunrise schedules (picked from a built-in city list or typed; never sent anywhere).</summary>
@@ -112,7 +115,7 @@ public sealed class Settings : ILook
     public static Settings Load(string path, bool strict = false)
     {
         LoadError = null;
-        if (!File.Exists(path)) return new Settings();
+        if (!File.Exists(path)) return new Settings { ZonesV2 = true, Active = false }; // fresh install: no zones
         try
         {
             return JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), strict ? Strict : Read) ?? throw new JsonException("file is empty");

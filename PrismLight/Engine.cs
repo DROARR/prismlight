@@ -346,7 +346,8 @@ public sealed class Engine : IDisposable
             if (_devices[i].Leds.Length > 0) units.Add((Key(_devices[i]), i, _devices[i], null, new(), 1000 + i));
         for (int n = 0; n < hueGroups.Count; n++) units.Add((hueGroups[n].Key, HueIndex(n), null, hueGroups[n], new(), 2000 + n));
         // switched-off sections are left out entirely: PrismLight lets go of their lights (Hue returns to the Hue app)
-        units = units.Where(u => !s.DisabledDevices.Contains(u.key) && s.LookAt(s.SectionOf(u.key)).Active)
+        // with zones, lights that aren't in any zone are left alone (index 0 = "not in a zone")
+        units = units.Where(u => !s.DisabledDevices.Contains(u.key) && (!s.ZonesV2 || s.SectionOf(u.key) > 0) && s.LookAt(s.SectionOf(u.key)).Active)
             .OrderBy(u => { int o = s.DeviceOrder.IndexOf(u.key); return o < 0 ? u.fallback : o; }).ToList();
         foreach (var u in units.Where(u => u.hue != null))
             foreach (var l in u.hue!.Lights) if (used.Add(l)) u.lights.Add(l);

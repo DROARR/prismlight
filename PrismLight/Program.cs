@@ -10,6 +10,7 @@ static class Program
     {
         if (args.Contains("--selftest")) { Environment.Exit(SelfTest.Run()); return; }
         if (args.Contains("--devices")) { Environment.Exit(SelfTest.ListDevices()); return; }
+        if (Array.IndexOf(args, "--make-icon") is int mi and >= 0 && mi + 1 < args.Length) { AppIcon.WriteIco(args[mi + 1]); return; }
         if (args.Contains("--check-settings"))
         {
             // `--check-settings [file]`: can PrismLight read this settings file? Writes the answer to check-settings.txt.
@@ -85,23 +86,32 @@ sealed class TrayApp : ApplicationContext
         _tray = new NotifyIcon { Icon = AppIcon.Create(), Text = "PrismLight", Visible = true, ContextMenuStrip = new ContextMenuStrip() };
         _tray.ContextMenuStrip.Opening += (_, _) => BuildMenu();
         _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowForm(); };
-        if (!minimized) ShowForm(); // --minimized is used by "Start with Windows"
         var ui = SynchronizationContext.Current!;
+        if (!_s.ZonesV2)
+        {
+            // check every 2 s until OpenRGB has reported the PC devices (the first scan can finish before we listen)
+            var mig = new System.Windows.Forms.Timer { Interval = 2000 };
+            mig.Tick += (_, _) => { MigrateToZones(); if (_s.ZonesV2) { mig.Stop(); mig.Dispose(); } };
+            mig.Start();
+        }
+        if (!minimized) ShowForm(); // --minimized is used by "Start with Windows"
         Remote.Listen(cmd => ui.Post(_ => ApplyCommand(cmd), null));
     }
 
     /// <summary>Handles commands from a second launch: [--section NAME] --effect NAME, --brightness N, --speed N,
-    /// --color1/--color2 RRGGBB, --repeat on|off, --show. Without --section, the Main section is changed.</summary>
+    /// --color1/--color2 RRGGBB, --repeat on|off, --show. --zone (or --section) NAME picks the zone; without it the
+    /// first zone is changed.</summary>
     void ApplyCommand(string[] a)
     {
         string? Arg(string name) { int i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
-        ILook look = _s;
-        if (Arg("--section") is { } secName)
+        ILook? look = _s.ZonesV2 ? _s.Sections.FirstOrDefault() : _s;
+        if ((Arg("--zone") ?? Arg("--section")) is { } secName)
         {
             var sec = _s.Sections.FirstOrDefault(x => x.Name.Equals(secName, StringComparison.OrdinalIgnoreCase));
-            if (sec == null) return; // unknown section: change nothing rather than the wrong lights
+            if (sec == null) return; // unknown zone: change nothing rather than the wrong lights
             look = sec;
         }
+        if (look == null) { if (a.Contains("--show")) ShowForm(); return; } // no zones yet
         if (Arg("--effect") is { } fx)
         {
             var match = EffectRegistry.All.FirstOrDefault(e => e.Name.Equals(fx, StringComparison.OrdinalIgnoreCase)).Name
@@ -120,7 +130,33 @@ sealed class TrayApp : ApplicationContext
         {
             ShowForm();
             if (look is Section shown) _form?.SelectSection(_s.Sections.IndexOf(shown) + 1);
+            if (Arg("--tab") is { } tab) _form?.SelectTabByName(tab);
         }
+        Changed();
+        _form?.SyncFromSettings();
+    }
+
+    /// <summary>One-time move to the zones model: whatever the old catch-all "Main" controlled becomes a zone named
+    /// "PC" (with Main's effect settings); from then on only lights inside a zone are controlled.</summary>
+    void MigrateToZones()
+    {
+        if (_s.ZonesV2) return;
+        var devs = _engine.Devices;
+        bool hasPc = devs.Any(d => !d.Key.StartsWith("hue:", StringComparison.Ordinal));
+        if (!hasPc) return; // wait until OpenRGB has reported the PC devices, so none are left out
+        var mainKeys = devs.Where(d => _s.SectionOf(d.Key) == 0 && !_s.DisabledDevices.Contains(d.Key)).Select(d => d.Key).ToList();
+        if (mainKeys.Count > 0 && _s.Active)
+        {
+            var pc = new Section
+            {
+                Name = _s.Sections.Any(x => x.Name == "PC") ? "PC devices" : "PC", Devices = mainKeys,
+                Effect = _s.Effect, Speed = _s.Speed, Brightness = _s.Brightness, Color1 = _s.Color1, Color2 = _s.Color2,
+                ReverseDirection = _s.ReverseDirection, RepeatPerDevice = _s.RepeatPerDevice, Active = true,
+            };
+            _s.Sections.Insert(0, pc);
+        }
+        _s.ZonesV2 = true;
+        _s.Active = false; // the old Main no longer controls anything
         Changed();
         _form?.SyncFromSettings();
     }
@@ -145,17 +181,21 @@ sealed class TrayApp : ApplicationContext
         m.Items.Clear();
         m.Items.Add("Open PrismLight", null, (_, _) => ShowForm()).Font = new Font(m.Font, FontStyle.Bold);
         m.Items.Add(new ToolStripSeparator());
-        var looks = _s.AllLooks().ToList();
-        if (looks.Count == 1) { AddOnOff(m.Items, _s, "Lights on"); AddLookItems(m.Items, _s); }
+        // your zones (older settings not yet migrated still show "Main")
+        var zones = _s.ZonesV2
+            ? _s.Sections.Select(z => (name: z.Name, look: (ILook)z)).ToList()
+            : _s.AllLooks().Select((l, i) => (name: i == 0 ? "Main" : _s.Sections[i - 1].Name, look: l)).ToList();
+        if (zones.Count == 0)
+            m.Items.Add(new ToolStripMenuItem("No zones yet — open PrismLight to create one") { Enabled = false });
         else
         {
-            // quick on/off for every section right in the menu (e.g. switch Gaming on to sync with the screen)
-            for (int i = 0; i < looks.Count; i++) AddOnOff(m.Items, looks[i], (i == 0 ? "Main" : _s.Sections[i - 1].Name) + " on");
+            // quick on/off for every zone right in the menu
+            foreach (var (name, look) in zones) AddOnOff(m.Items, look, name + " on");
             m.Items.Add(new ToolStripSeparator());
-            for (int i = 0; i < looks.Count; i++) // one submenu per section: "Main ▸", "Outside ▸", …
+            foreach (var (name, look) in zones) // one submenu per zone: "PC ▸", "Outside ▸", …
             {
-                var sub = new ToolStripMenuItem((i == 0 ? "Main" : _s.Sections[i - 1].Name) + "   (" + (looks[i].Active ? looks[i].Effect : "off") + ")");
-                AddLookItems(sub.DropDownItems, looks[i]);
+                var sub = new ToolStripMenuItem(name + "   (" + (look.Active ? look.Effect : "off") + ")");
+                AddLookItems(sub.DropDownItems, look);
                 m.Items.Add(sub);
             }
         }
@@ -283,21 +323,82 @@ static class Startup
 
 static class AppIcon
 {
+    /// <summary>The logo built into the exe (prismlight.ico), so the taskbar, Start menu and tray all show it.
+    /// Falls back to drawing it if the embedded icon can't be read.</summary>
     public static Icon Create()
     {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
+        try
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            for (int a = 0; a < 360; a += 6)
-            {
-                using var pen = new Pen(ColorFromHue(a / 360.0), 5);
-                g.DrawArc(pen, 4, 4, 24, 24, a, 7);
-            }
-            g.FillEllipse(Brushes.White, 12, 12, 8, 8);
+            var ico = Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+            if (ico != null) return new Icon(ico, SystemInformation.SmallIconSize);
         }
+        catch { }
+        using var bmp = Draw(32);
         return Icon.FromHandle(bmp.GetHicon());
     }
+
+    /// <summary>Rainbow ring with a white centre, scalable to any icon size.</summary>
+    public static Bitmap Draw(int size)
+    {
+        var bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        float pad = size * 0.09f, ring = size * 0.17f, d = size - 2 * pad - ring;
+        for (int a = 0; a < 360; a += 3)
+        {
+            using var pen = new Pen(ColorFromHue(a / 360.0), ring);
+            g.DrawArc(pen, pad + ring / 2, pad + ring / 2, d, d, a - 90, 3.6f);
+        }
+        float c = size * 0.26f;
+        g.FillEllipse(Brushes.White, (size - c) / 2, (size - c) / 2, c, c);
+        return bmp;
+    }
+
+    /// <summary>`--make-icon file.ico`: writes the multi-size icon used by the build (16–256 px, PNG-compressed).</summary>
+    public static void WriteIco(string path)
+    {
+        int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 128, 256 };
+        // standard layout: classic 32-bit bitmaps for small sizes (readable everywhere), PNG only for 256 px
+        var pngs = sizes.Select(s => s >= 256 ? Png(s) : Dib(s)).ToList();
+        using var fs = File.Create(path);
+        using var w = new BinaryWriter(fs);
+        w.Write((short)0); w.Write((short)1); w.Write((short)sizes.Length);
+        int offset = 6 + 16 * sizes.Length;
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            w.Write((byte)(sizes[i] >= 256 ? 0 : sizes[i])); w.Write((byte)(sizes[i] >= 256 ? 0 : sizes[i]));
+            w.Write((byte)0); w.Write((byte)0); w.Write((short)1); w.Write((short)32);
+            w.Write(pngs[i].Length); w.Write(offset); offset += pngs[i].Length;
+        }
+        foreach (var p in pngs) w.Write(p);
+    }
+
+    static byte[] Png(int s)
+    {
+        using var b = Draw(s); using var ms = new MemoryStream();
+        b.Save(ms, System.Drawing.Imaging.ImageFormat.Png); return ms.ToArray();
+    }
+
+    /// <summary>Icon image as a BITMAPINFOHEADER + bottom-up BGRA pixels + AND mask.</summary>
+    static byte[] Dib(int s)
+    {
+        using var b = Draw(s);
+        using var ms = new MemoryStream(); using var w = new BinaryWriter(ms);
+        w.Write(40); w.Write(s); w.Write(s * 2); w.Write((short)1); w.Write((short)32); w.Write(0);
+        int maskStride = ((s + 31) / 32) * 4;
+        w.Write(s * s * 4 + maskStride * s); w.Write(0); w.Write(0); w.Write(0); w.Write(0);
+        for (int y = s - 1; y >= 0; y--)
+            for (int x = 0; x < s; x++) { var p = b.GetPixel(x, y); w.Write(p.B); w.Write(p.G); w.Write(p.R); w.Write(p.A); }
+        for (int y = s - 1; y >= 0; y--)
+        {
+            var row = new byte[maskStride];
+            for (int x = 0; x < s; x++) if (b.GetPixel(x, y).A == 0) row[x / 8] |= (byte)(0x80 >> (x % 8));
+            w.Write(row);
+        }
+        return ms.ToArray();
+    }
+
     static Color ColorFromHue(double h)
     {
         var c = Rgb.Hsv(h);
