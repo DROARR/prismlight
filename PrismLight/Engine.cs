@@ -46,6 +46,9 @@ public sealed class Engine : IDisposable
     readonly HueStreamer _stream = new();
     public IReadOnlyList<HueGroup> HueCatalog => _hueCatalog;
     public string HueStatus => _stream.Status;
+    /// <summary>One line describing what the engine and Hue senders are doing, for troubleshooting.</summary>
+    public string Describe() => $"frame={(DateTime.UtcNow - _lastFrame).TotalSeconds:0.0}s ago, {_hue.Describe()}, stream: {(_stream.Status == "" ? "off" : _stream.Status)}";
+    DateTime _lastFrame, _nextWatchdog;
 
     readonly AudioAnalyzer _audio = new();
     readonly CpuMonitor _cpu = new();
@@ -70,7 +73,14 @@ public sealed class Engine : IDisposable
         _settings = s.Clone();
         _thread = new Thread(Run) { IsBackground = true, Name = "PrismLight engine", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
+        // if the effect loop itself ever stops producing frames, note it in the log (with what it was last doing)
+        _stallTimer = new System.Threading.Timer(_ =>
+        {
+            if (_lastFrame != default && (DateTime.UtcNow - _lastFrame).TotalSeconds > 15)
+                Diag.Log($"Engine stalled: no frame for {(DateTime.UtcNow - _lastFrame).TotalSeconds:0}s. Status: {Status}. {_hue.Describe()}");
+        }, null, 10000, 10000);
     }
+    readonly System.Threading.Timer _stallTimer;
 
     public void Apply(Settings s)
     {
@@ -181,10 +191,13 @@ public sealed class Engine : IDisposable
                 Send(shown);
                 ReassertDirect();
                 PushHue(shown);
+                _lastFrame = DateTime.UtcNow;
+                if (DateTime.UtcNow >= _nextWatchdog) { _nextWatchdog = DateTime.UtcNow.AddSeconds(5); _hue.EnsureAlive(); }
             }
             catch (Exception ex)
             {
                 Status = "OpenRGB connection lost — retrying… (" + ex.Message + ")";
+                Diag.Log("Engine error: " + ex);
                 Disconnect();
             }
 
@@ -396,6 +409,7 @@ public sealed class Engine : IDisposable
             try { foreach (var (id, st) in HueOutput.CaptureStates(s.HueBridgeIp, s.HueAppKey, taken)) _hueSaved[id] = st; } catch { }
         _hue.Configure(restIds.Count > 0 ? s.HueBridgeIp : "", s.HueAppKey, restIds);
         _stream.Configure(s.HueBridgeIp, s.HueAppKey, s.HueClientKey, streamGroup, streamIds);
+        Diag.Log($"Layout: {units.Count} units, Hue groups selected={hueGroups.Count} (catalogue {_hueCatalog.Count}), rest lights={restIds.Count}, streamed={streamIds.Count}" + (streamGroup == "" ? "" : $" via area {streamGroup}"));
         // lights PrismLight no longer drives (section switched off, room unticked): restore their saved look
         var released = _hueControlled.Where(id => !nowControlled.Contains(id) && _hueSaved.ContainsKey(id))
                                      .ToDictionary(id => id, id => _hueSaved[id]);
@@ -442,7 +456,8 @@ public sealed class Engine : IDisposable
             }).ToArray();
             var run = _runs[r];
             run.Map = idx; run.Leds = local; run.Out = new Rgb[local.Length];
-            if (run.EffectName != look.Effect) { run.EffectName = look.Effect; run.Effect = EffectRegistry.Create(look.Effect); }
+            string want = run.ScheduledEffect ?? look.Effect; // keep a scheduled effect (e.g. Christmas) running through a rebuild
+            if (run.EffectName != want) { run.EffectName = want; run.Effect = EffectRegistry.Create(want); }
             run.Effect.Reset(local);
         }
     }
@@ -545,6 +560,7 @@ public sealed class Engine : IDisposable
     public void Dispose()
     {
         _stop = true;
+        _stallTimer.Dispose();
         _thread.Join(1000);
         _audio.Dispose(); _screen.Dispose(); _hue.Dispose(); _stream.Dispose();
         // on exit, hand every Hue light back the way it was

@@ -48,6 +48,9 @@ public sealed class HueStreamer : IDisposable
 
     void Run(CancellationToken ct)
     {
+        // this run's own copy of where it streams, so a run that stops late can't touch the next area's stream
+        string ip, user, group, clientKey; int count;
+        lock (_lock) { ip = _ip; user = _user; group = _group; clientKey = _clientKey; count = _ids.Length; }
         while (!ct.IsCancellationRequested)
         {
             DtlsTransport? dtls = null;
@@ -55,12 +58,12 @@ public sealed class HueStreamer : IDisposable
             try
             {
                 Status = "Starting Hue Entertainment stream…";
-                SetStreamActive(true);
+                SetStreamActive(ip, user, group, true);
                 udp = new UdpClient();
-                udp.Connect(_ip, 2100);
-                var psk = Convert.FromHexString(_clientKey);
-                dtls = new DtlsClientProtocol().Connect(new HuePskClient(_user, psk), new UdpTransport(udp));
-                Status = $"Streaming to Hue entertainment area ({_ids.Length} lights)";
+                udp.Connect(ip, 2100);
+                var psk = Convert.FromHexString(clientKey);
+                dtls = new DtlsClientProtocol().Connect(new HuePskClient(user, psk), new UdpTransport(udp));
+                Status = $"Streaming to Hue entertainment area ({count} lights)"; Diag.Log($"Hue stream started: area {group}, {count} lights");
                 byte seq = 0;
                 while (!ct.IsCancellationRequested)
                 {
@@ -71,7 +74,7 @@ public sealed class HueStreamer : IDisposable
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                Status = "Hue stream error: " + ex.Message + " — retrying in 5 s (is Hue Sync running?)";
+                Status = "Hue stream error: " + ex.Message + " — retrying in 5 s (is Hue Sync running?)"; Diag.Log("Hue stream error (area " + group + "): " + ex.Message);
                 try { Task.Delay(5000, ct).Wait(ct); } catch { }
             }
             catch { }
@@ -81,8 +84,9 @@ public sealed class HueStreamer : IDisposable
                 udp?.Dispose();
             }
         }
-        try { SetStreamActive(false); } catch { }
-        Status = "";
+        try { SetStreamActive(ip, user, group, false); } catch { }
+        if (ct.IsCancellationRequested && _cts == null) Status = "";
+        Diag.Log("Hue stream stopped: area " + group);
     }
 
     byte[] BuildMessage(byte seq)
@@ -105,10 +109,10 @@ public sealed class HueStreamer : IDisposable
         static void Put16(byte[] b, int o, float v) { ushort u = (ushort)(Math.Clamp(v, 0, 1) * 65535); b[o] = (byte)(u >> 8); b[o + 1] = (byte)u; }
     }
 
-    void SetStreamActive(bool on)
+    static void SetStreamActive(string ip, string user, string group, bool on)
     {
         var body = new StringContent("{\"stream\":{\"active\":" + (on ? "true" : "false") + "}}", Encoding.UTF8, "application/json");
-        var resp = Http.PutAsync($"http://{_ip}/api/{_user}/groups/{_group}", body).GetAwaiter().GetResult();
+        var resp = Http.PutAsync($"http://{ip}/api/{user}/groups/{group}", body).GetAwaiter().GetResult();
         var text = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
         if (on && text.Contains("\"error\"")) throw new InvalidOperationException(ExtractError(text));
     }
@@ -127,7 +131,7 @@ public sealed class HueStreamer : IDisposable
         _cts = null; _loop = null;
         if (cts == null) return;
         cts.Cancel();
-        try { loop?.Wait(3000); } catch { }
+        try { if (loop != null && !loop.Wait(3000)) Diag.Log("Hue stream did not stop within 3 s"); } catch { }
     }
 
     public void Dispose() => Stop();

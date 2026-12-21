@@ -137,7 +137,8 @@ public sealed class HueOutput : IDisposable
     Rgb[] _target = Array.Empty<Rgb>(), _sent = Array.Empty<Rgb>();
     bool[] _everSent = Array.Empty<bool>();
     readonly object _lock = new();
-    readonly CancellationTokenSource _cts = new();
+    CancellationTokenSource _cts = new();
+    static bool _testStopped;
     Task? _loop;
 
     public int LightCount { get { lock (_lock) return _ids.Length; } }
@@ -149,12 +150,44 @@ public sealed class HueOutput : IDisposable
             _ip = ip; _key = key; _ids = ids.ToArray();
             _target = new Rgb[_ids.Length]; _sent = new Rgb[_ids.Length]; _everSent = new bool[_ids.Length];
         }
-        _loop ??= Task.Run(() => Loop(_cts.Token));
+        if (_loop == null || _loop.IsCompleted)
+        {
+            if (_loop != null) Diag.Log("Hue sender had stopped (" + (_loop.Exception?.GetBaseException().Message ?? "no error") + ") — restarting it");
+            var ct = _cts.Token;
+            _loop = Task.Run(() => Loop(ct));
+        }
     }
+
+    /// <summary>Watchdog, called by the engine every few seconds: if the sender has lights to drive but hasn't gone round
+    /// its loop for 10 s (stopped or stuck), log it and start a fresh one.</summary>
+    public void EnsureAlive()
+    {
+        bool has; lock (_lock) has = _ids.Length > 0 && _ip != "";
+        if (!has || _loop == null) return;
+        bool dead = _loop.IsCompleted, stuck = LastTick != default && (DateTime.UtcNow - LastTick).TotalSeconds > 10;
+        if (!dead && !stuck) return;
+        Diag.Log($"Hue watchdog: sender {(dead ? "had stopped (" + (_loop.Exception?.GetBaseException().ToString() ?? "no error") + ")" : $"stuck for {(DateTime.UtcNow - LastTick).TotalSeconds:0}s")} — restarting it");
+        try { _cts.Cancel(); } catch { }
+        _cts = new CancellationTokenSource();
+        LastTick = DateTime.UtcNow;
+        var ct = _cts.Token;
+        _loop = Task.Run(() => Loop(ct));
+    }
+
+    /// <summary>For troubleshooting: when the sender last went round its loop and last sent a command.</summary>
+    public DateTime LastTick { get; private set; }
+    public DateTime LastSend { get; private set; }
+    public string Describe() { lock (_lock) return $"rest lights={_ids.Length} bridge={(_ip == "" ? "-" : "set")} tick={Ago(LastTick)} send={Ago(LastSend)} loop={(_loop == null ? "none" : _loop.Status.ToString())}"; }
+    static string Ago(DateTime t) => t == default ? "never" : $"{(DateTime.UtcNow - t).TotalSeconds:0.0}s ago";
 
     public void Push(ReadOnlySpan<Rgb> colors)
     {
-        lock (_lock) for (int i = 0; i < _target.Length && i < colors.Length; i++) _target[i] = colors[i];
+        lock (_lock)
+            for (int i = 0; i < _target.Length && i < colors.Length; i++)
+            {
+                var c = colors[i]; // a stray NaN from an effect would otherwise make this light look "never changed"
+                _target[i] = new Rgb(float.IsFinite(c.R) ? c.R : 0, float.IsFinite(c.G) ? c.G : 0, float.IsFinite(c.B) ? c.B : 0);
+            }
     }
 
     // when each light was last sent, and which lights the bridge says are unreachable (skipped to save the budget)
@@ -166,10 +199,23 @@ public sealed class HueOutput : IDisposable
     {
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(110, ct).ConfigureAwait(false); // ≈9 commands/s total, within the bridge limit
+            try { await Task.Delay(110, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; } // ≈9 commands/s total
+            LastTick = DateTime.UtcNow;
+            // test hook: PRISMLIGHT_TEST_HUE_STOP_SECONDS=N makes the first sender quit after N seconds (to test the watchdog)
+            if (!_testStopped && int.TryParse(Environment.GetEnvironmentVariable("PRISMLIGHT_TEST_HUE_STOP_SECONDS"), out var stopAfter)
+                && (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds > stopAfter) { _testStopped = true; return; }
+            try { await Step(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex) { Diag.Log("Hue sender error: " + ex); } // never let one bad step end the loop
+        }
+    }
+
+    async Task Step(CancellationToken ct)
+    {
+        {
             string ip, key, id; Rgb c; double age;
             lock (_lock) { ip = _ip; key = _key; }
-            if (ip == "" || key == "") continue;
+            if (ip == "" || key == "") return;
 
             // every 30 s, ask the bridge which lights are unreachable (switched off at the wall, out of range…)
             if (DateTime.UtcNow >= _nextReachCheck)
@@ -185,12 +231,12 @@ public sealed class HueOutput : IDisposable
                     }
                 }
                 catch { }
-                continue; // that request used this slot
+                return; // that request used this slot
             }
 
             lock (_lock)
             {
-                if (_ids.Length == 0) continue;
+                if (_ids.Length == 0) return;
                 // fair choice: how far a light has drifted, boosted by how long it has waited — so a light on a gentle
                 // scene still gets regular turns even when other zones run a fast, high-contrast effect
                 var now = DateTime.UtcNow;
@@ -204,14 +250,14 @@ public sealed class HueOutput : IDisposable
                     double score = d * (1 + waited * 3);
                     if (score > bestScore) { bestScore = score; best = i; }
                 }
-                if (best < 0) continue;
+                if (best < 0) return;
                 id = _ids[best]; c = _target[best];
                 age = _lastSentAt.TryGetValue(id, out var last) ? (now - last).TotalSeconds : 1;
                 _sent[best] = c; _everSent[best] = true; _lastSentAt[id] = now;
             }
             // fade over about the time since this light's last update, so slow-updating lights glide instead of jumping
             int transition = (int)Math.Clamp(age * 10, 1, 8);
-            try { await Http.PutAsync($"http://{ip}/api/{key}/lights/{id}/state", Body(c, transition), ct).ConfigureAwait(false); }
+            try { await Http.PutAsync($"http://{ip}/api/{key}/lights/{id}/state", Body(c, transition), ct).ConfigureAwait(false); LastSend = DateTime.UtcNow; }
             catch { /* bridge offline: keep trying quietly */ }
         }
     }

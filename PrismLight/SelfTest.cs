@@ -45,6 +45,66 @@ static class SelfTest
         return 0;
     }
 
+    /// <summary>`PrismLight.exe --hue-zone-test` (run while PrismLight is closed): drives a real engine against the real
+    /// bridge through a series of Hue-room moves between zones, the way the Philips Hue tab makes them, and after each
+    /// step checks the engine is still sending. Nothing is saved. Results go to hue-zone-test.txt.</summary>
+    public static int HueZoneTest()
+    {
+        var outFile = Path.Combine(AppContext.BaseDirectory, "hue-zone-test.txt");
+        Diag.PathOverride = Path.Combine(AppContext.BaseDirectory, "hue-zone-test.log");
+        File.Delete(Diag.PathOverride);
+        var lines = new List<string>();
+        void Say(string m) { lines.Add($"{DateTime.Now:HH:mm:ss} {m}"); File.WriteAllLines(outFile, lines); }
+        var s = Settings.Load();
+        if (s.HueAppKey == "" || s.Sections.Count < 2) { Say("needs a paired bridge and two zones"); return 1; }
+        var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+        System.Text.Json.Nodes.JsonObject? Lights() =>
+            System.Text.Json.Nodes.JsonNode.Parse(http.GetStringAsync($"http://{s.HueBridgeIp}/api/{s.HueAppKey}/lights").Result) as System.Text.Json.Nodes.JsonObject;
+        string Look(System.Text.Json.Nodes.JsonObject o, string id) => o[id]?["state"]?.ToJsonString() ?? "";
+
+        var pc = s.Sections[0]; var outside = s.Sections[1];
+        string[] args = Environment.GetCommandLineArgs();
+        // `--pc-room ID`: start with that Hue room as the PC zone's only Hue room (e.g. an entertainment area that streams)
+        if (args.SkipWhile(x => x != "--pc-room").Skip(1).FirstOrDefault() is { } pcRoom)
+        {
+            foreach (var k in pc.Devices.Where(d => d.StartsWith("hue:", StringComparison.Ordinal)).ToList()) { pc.Devices.Remove(k); s.HueGroups.Remove(k[4..]); }
+            pc.Devices.Add("hue:" + pcRoom); if (!s.HueGroups.Contains(pcRoom)) s.HueGroups.Add(pcRoom);
+            s.DeviceOrder.Remove("hue:" + pcRoom); s.DeviceOrder.Insert(0, "hue:" + pcRoom);
+        }
+        using var engine = new Engine(s);
+        string a = args.SkipWhile(x => x != "--hue-zone-test").Skip(1).FirstOrDefault() ?? "200";   // the room to move around
+        string home = pc.Devices.FirstOrDefault(d => d.StartsWith("hue:", StringComparison.Ordinal)) ?? "";
+        void Move(string key, int zone) // the Philips Hue tab's tick: zone 0 = untick
+        {
+            string id = key[4..];
+            foreach (var z in s.Sections) z.Devices.Remove(key);
+            if (zone == 0) s.HueGroups.Remove(id);
+            else { if (!s.HueGroups.Contains(id)) s.HueGroups.Add(id); s.Sections[zone - 1].Devices.Add(key); }
+            engine.Apply(s);
+        }
+        int Check(string step)
+        {
+            Thread.Sleep(8000);
+            var before = Lights(); Thread.Sleep(8000); var after = Lights();
+            var outsideIds = engine.HueCatalog.Where(g => outside.Devices.Contains(g.Key)).SelectMany(g => g.Lights).Distinct().ToList();
+            int moved = outsideIds.Count(id => Look(before!, id) != Look(after!, id) && after![id]?["state"]?["reachable"]?.GetValue<bool>() != false);
+            int reachable = outsideIds.Count(id => after![id]?["state"]?["reachable"]?.GetValue<bool>() != false);
+            Say($"{step,-40} outside lights changing: {moved}/{reachable}   {engine.Describe()}");
+            return moved;
+        }
+        Say($"start: PC={string.Join(",", pc.Devices.Where(d => d.StartsWith("hue:")))} Outside={string.Join(",", outside.Devices)} groups={string.Join(",", s.HueGroups)}; moving hue:{a}");
+        Check("baseline");
+        string key = "hue:" + a;
+        Move(key, 2); Check($"tick {key} into Outside");
+        Move(key, 0); Check($"untick {key}");
+        if (home != "" && home != key) { Move(home, 0); Check($"untick {home} from PC"); Move(home, 1); Check($"tick {home} back into PC"); }
+        Move(key, 1); Check($"tick {key} into PC");
+        Move(key, 2); Check($"tick {key} into Outside again");
+        Move(key, 0); Check($"untick {key} again");
+        Say("done");
+        return 0;
+    }
+
     /// <summary>`PrismLight.exe --devices` lists what the OpenRGB server sees (read-only) into devices.txt.</summary>
     public static int ListDevices()
     {

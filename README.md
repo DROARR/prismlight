@@ -109,6 +109,8 @@ dotnet publish PrismLight -c Release -r win-x64 --self-contained false -p:Publis
 ```
 
 - `PrismLight.exe --selftest` renders every effect headlessly and writes `selftest.txt`
+- `PrismLight.exe --hue-zone-test [room] [--pc-room id]` (with PrismLight closed) moves a Hue room between your first two zones against the real bridge and checks the lights keep updating after each step, writing `hue-zone-test.txt`. Nothing is saved.
+- Troubleshooting log: `Documents\PrismLight\prismlight.log` records layout changes, Hue streaming starts and stops, and errors. A watchdog restarts the Hue sender if it ever stalls.
 - Settings are saved in `Documents\PrismLight\settings.json`. Older versions used `%APPDATA%`, and those settings move over automatically. Each save keeps a `settings.json.previous` backup.
 - To add an effect, subclass `Effect` in `PrismLight/Effects.cs` and register it in `EffectRegistry`
 

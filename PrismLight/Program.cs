@@ -10,6 +10,7 @@ static class Program
     {
         if (args.Contains("--selftest")) { Environment.Exit(SelfTest.Run()); return; }
         if (args.Contains("--devices")) { Environment.Exit(SelfTest.ListDevices()); return; }
+        if (args.Contains("--hue-zone-test")) { Environment.Exit(SelfTest.HueZoneTest()); return; }
         if (Array.IndexOf(args, "--make-icon") is int mi and >= 0 && mi + 1 < args.Length) { AppIcon.WriteIco(args[mi + 1]); return; }
         if (args.Contains("--check-settings"))
         {
