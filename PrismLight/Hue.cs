@@ -157,46 +157,77 @@ public sealed class HueOutput : IDisposable
         lock (_lock) for (int i = 0; i < _target.Length && i < colors.Length; i++) _target[i] = colors[i];
     }
 
+    // when each light was last sent, and which lights the bridge says are unreachable (skipped to save the budget)
+    readonly Dictionary<string, DateTime> _lastSentAt = new();
+    HashSet<string> _unreachable = new();
+    DateTime _nextReachCheck = DateTime.MinValue;
+
     async Task Loop(CancellationToken ct)
     {
-        int next = 0;
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(110, ct).ConfigureAwait(false); // ≈9 commands/s total, within the bridge limit
-            string ip, key, id; Rgb c;
+            string ip, key, id; Rgb c; double age;
+            lock (_lock) { ip = _ip; key = _key; }
+            if (ip == "" || key == "") continue;
+
+            // every 30 s, ask the bridge which lights are unreachable (switched off at the wall, out of range…)
+            if (DateTime.UtcNow >= _nextReachCheck)
+            {
+                _nextReachCheck = DateTime.UtcNow.AddSeconds(30);
+                try
+                {
+                    var all = JsonNode.Parse(await Http.GetStringAsync($"http://{ip}/api/{key}/lights", ct).ConfigureAwait(false)) as JsonObject;
+                    if (all != null)
+                    {
+                        var down = all.Where(kv => kv.Value?["state"]?["reachable"]?.GetValue<bool>() == false).Select(kv => kv.Key).ToHashSet();
+                        lock (_lock) _unreachable = down;
+                    }
+                }
+                catch { }
+                continue; // that request used this slot
+            }
+
             lock (_lock)
             {
-                if (_ids.Length == 0 || _ip == "" || _key == "") continue;
-                // pick the light whose colour has drifted most since we last sent it
-                int best = -1; float bestDiff = 0.03f;
-                for (int k = 0; k < _ids.Length; k++)
+                if (_ids.Length == 0) continue;
+                // fair choice: how far a light has drifted, boosted by how long it has waited — so a light on a gentle
+                // scene still gets regular turns even when other zones run a fast, high-contrast effect
+                var now = DateTime.UtcNow;
+                int best = -1; double bestScore = 0;
+                for (int i = 0; i < _ids.Length; i++)
                 {
-                    int i = (next + k) % _ids.Length;
+                    if (_unreachable.Contains(_ids[i])) continue;
                     float d = _everSent[i] ? Diff(_target[i], _sent[i]) : 1;
-                    if (d > bestDiff) { bestDiff = d; best = i; }
+                    if (d <= 0.03f) continue;
+                    double waited = _lastSentAt.TryGetValue(_ids[i], out var t) ? (now - t).TotalSeconds : 10;
+                    double score = d * (1 + waited * 3);
+                    if (score > bestScore) { bestScore = score; best = i; }
                 }
                 if (best < 0) continue;
-                next = (best + 1) % _ids.Length;
-                ip = _ip; key = _key; id = _ids[best]; c = _target[best];
-                _sent[best] = c; _everSent[best] = true;
+                id = _ids[best]; c = _target[best];
+                age = _lastSentAt.TryGetValue(id, out var last) ? (now - last).TotalSeconds : 1;
+                _sent[best] = c; _everSent[best] = true; _lastSentAt[id] = now;
             }
-            try { await Http.PutAsync($"http://{ip}/api/{key}/lights/{id}/state", Body(c), ct).ConfigureAwait(false); }
+            // fade over about the time since this light's last update, so slow-updating lights glide instead of jumping
+            int transition = (int)Math.Clamp(age * 10, 1, 8);
+            try { await Http.PutAsync($"http://{ip}/api/{key}/lights/{id}/state", Body(c, transition), ct).ConfigureAwait(false); }
             catch { /* bridge offline: keep trying quietly */ }
         }
     }
 
     static float Diff(Rgb a, Rgb b) => Math.Abs(a.R - b.R) + Math.Abs(a.G - b.G) + Math.Abs(a.B - b.B);
 
-    static StringContent Body(Rgb c)
+    static StringContent Body(Rgb c, int transition = 1)
     {
         float max = Math.Max(c.R, Math.Max(c.G, c.B));
         string json;
-        if (max < 0.01f) json = "{\"on\":false,\"transitiontime\":1}";
+        if (max < 0.01f) json = "{\"on\":false,\"transitiontime\":" + transition + "}";
         else
         {
             var (x, y) = ToXy(c);
             int bri = Math.Clamp((int)(max * 254), 1, 254);
-            json = JsonSerializer.Serialize(new { on = true, bri, xy = new[] { Math.Round(x, 4), Math.Round(y, 4) }, transitiontime = 1 });
+            json = JsonSerializer.Serialize(new { on = true, bri, xy = new[] { Math.Round(x, 4), Math.Round(y, 4) }, transitiontime = transition });
         }
         return new StringContent(json, Encoding.UTF8, "application/json");
     }
