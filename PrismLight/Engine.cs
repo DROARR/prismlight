@@ -76,11 +76,16 @@ public sealed class Engine : IDisposable
         // if the effect loop itself ever stops producing frames, note it in the log (with what it was last doing)
         _stallTimer = new System.Threading.Timer(_ =>
         {
-            if (_lastFrame != default && (DateTime.UtcNow - _lastFrame).TotalSeconds > 15)
-                Diag.Log($"Engine stalled: no frame for {(DateTime.UtcNow - _lastFrame).TotalSeconds:0}s. Status: {Status}. {_hue.Describe()}");
+            double stalled = _lastFrame == default ? 0 : (DateTime.UtcNow - _lastFrame).TotalSeconds;
+            if (stalled <= 15) { _stallReported = DateTime.MinValue; return; }
+            if (DateTime.UtcNow - _stallReported < TimeSpan.FromMinutes(10)) return; // once, then every 10 minutes
+            _stallReported = DateTime.UtcNow;
+            Diag.Log($"Engine stalled: no frame for {stalled:0}s, while {_phase}. Status: {Status}. {_hue.Describe()}");
         }, null, 10000, 10000);
     }
     readonly System.Threading.Timer _stallTimer;
+    DateTime _stallReported = DateTime.MinValue;
+    volatile string _phase = "starting";
 
     public void Apply(Settings s)
     {
@@ -148,10 +153,11 @@ public sealed class Engine : IDisposable
 
             try
             {
-                EnsureConnected(s);
-                RetryHueIfNeeded(s);
-                if (_rescan) ScanDevices(s);
-                if (_layoutDirty) BuildLayout(s);
+                _phase = "connecting to OpenRGB"; EnsureConnected(s);
+                _phase = "checking the Hue bridge"; RetryHueIfNeeded(s);
+                if (_rescan) { _phase = "scanning devices"; ScanDevices(s); }
+                if (_layoutDirty) { _phase = "building the layout"; BuildLayout(s); }
+                _phase = "schedules";
 
                 // switch effects per section; only run the sensors some section needs
                 for (int r = 0; r < _runs.Count; r++)
@@ -162,10 +168,10 @@ public sealed class Engine : IDisposable
                     if (run.EffectName != want) { run.EffectName = want; run.Effect = EffectRegistry.Create(want); run.Effect.Reset(run.Leds); }
                 }
                 bool audio = _runs.Any(r => r.Effect.NeedsAudio), cpu = _runs.Any(r => r.Effect.NeedsCpu), screen = _runs.Any(r => r.Effect.NeedsScreen);
-                if (audio) _audio.Start(); else if (_audio.Running) _audio.Stop();
+                _phase = "audio"; if (audio) _audio.Start(); else if (_audio.Running) _audio.Stop();
                 var audioSnap = audio ? _audio.Snapshot() : AudioSnapshot.Silent;
                 double cpuVal = cpu ? _cpu.Read() : 0;
-                var screenCols = screen ? _screen.Sample(s.ScreenSync) : Array.Empty<Rgb>();
+                _phase = "screen capture"; var screenCols = screen ? _screen.Sample(s.ScreenSync) : Array.Empty<Rgb>();
 
                 var shown = new Rgb[_previewLeds.Length];
                 for (int r = 0; r < _runs.Count; r++)
@@ -179,7 +185,7 @@ public sealed class Engine : IDisposable
                     frame.T = run.Phase; frame.Dt = dt * speed;
                     frame.C1 = Rgb.FromArgb(look.Color1); frame.C2 = Rgb.FromArgb(look.Color2); frame.Reverse = look.ReverseDirection;
                     frame.Audio = audioSnap; frame.Cpu = cpuVal; frame.Screen = screenCols;
-                    run.Effect.Render(frame, run.Leds, run.Out);
+                    _phase = "rendering " + run.EffectName; run.Effect.Render(frame, run.Leds, run.Out);
                     float bright = look.Brightness / 100f;
                     for (int j = 0; j < run.Out.Length; j++)
                     {
@@ -188,9 +194,9 @@ public sealed class Engine : IDisposable
                     }
                 }
                 Preview = (_previewLeds, shown);
-                Send(shown);
-                ReassertDirect();
-                PushHue(shown);
+                _phase = "sending to OpenRGB"; Send(shown);
+                _phase = "re-asserting keyboard mode"; ReassertDirect();
+                _phase = "sending to Hue"; PushHue(shown);
                 _lastFrame = DateTime.UtcNow;
                 if (DateTime.UtcNow >= _nextWatchdog) { _nextWatchdog = DateTime.UtcNow.AddSeconds(5); _hue.EnsureAlive(); }
             }
@@ -201,6 +207,7 @@ public sealed class Engine : IDisposable
                 Disconnect();
             }
 
+            _phase = "between frames";
             int fps = Math.Clamp(s.Fps, 5, 60);
             double wait = 1.0 / fps - (sw.Elapsed.TotalSeconds - now);
             if (wait > 0) Thread.Sleep(TimeSpan.FromSeconds(wait));

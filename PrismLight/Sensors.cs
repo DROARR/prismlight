@@ -165,13 +165,77 @@ public sealed class ScreenSampler : IDisposable
     public static string[] DisplayNames() => Screen.AllScreens
         .Select((s, i) => $"{i + 1}: {s.Bounds.Width}×{s.Bounds.Height}{(s.Primary ? " (primary)" : "")}").ToArray();
 
+    // Screen capture runs on its own thread. Windows' screen copy (StretchBlt from the desktop) can hang for hours —
+    // e.g. around display sleep or mode changes — and it used to take the whole effect engine (every zone) with it.
+    // Now the engine only reads the latest colours; a capture that hangs is abandoned and a fresh thread takes over.
+    readonly object _outLock = new();
+    readonly Rgb[] _published = new Rgb[Columns];
+    volatile ScreenSync? _cfg;
+    DateTime _lastAsked;            // when the engine last wanted screen colours (the worker idles when nobody asks)
+    long _generation;               // bumps when a stuck worker is replaced; old workers exit if they ever return
+    DateTime _captureStarted;       // non-default while a capture is in progress
+    DateTime _lastRestart = DateTime.MinValue;
+    int _restarts;
+    Thread? _worker;
+    static bool _testHung;
+
+    /// <summary>Latest screen colours (never blocks). Starts the capture thread on first use.</summary>
     public Rgb[] Sample(ScreenSync cfg)
     {
+        _cfg = cfg; _lastAsked = DateTime.UtcNow;
+        var started = _captureStarted;
+        if (_worker == null || !_worker.IsAlive) StartWorker();
+        else if (started != default && (DateTime.UtcNow - started).TotalSeconds > 5)
+        {
+            // a capture is hung inside Windows: leave that thread behind and start another, backing off if it keeps happening
+            double wait = Math.Min(600, 10 * Math.Pow(2, Math.Min(_restarts, 6)));
+            if ((DateTime.UtcNow - _lastRestart).TotalSeconds > wait)
+            {
+                Diag.Log($"Screen capture hung inside Windows for {(DateTime.UtcNow - started).TotalSeconds:0}s — starting a fresh capture thread (Screen Ambient pauses meanwhile; other effects are unaffected)");
+                _restarts++; _lastRestart = DateTime.UtcNow;
+                StartWorker();
+            }
+        }
+        else if (started == default && (DateTime.UtcNow - _lastRestart).TotalMinutes > 30) _restarts = 0;
+        var res = new Rgb[Columns];
+        lock (_outLock) Array.Copy(_published, res, Columns);
+        return res;
+    }
+
+    void StartWorker()
+    {
+        long gen = Interlocked.Increment(ref _generation);
+        _captureStarted = default;
+        _worker = new Thread(() => Work(gen)) { IsBackground = true, Name = "PrismLight screen capture" };
+        _worker.Start();
+    }
+
+    void Work(long gen)
+    {
+        while (Interlocked.Read(ref _generation) == gen)
+        {
+            var cfg = _cfg;
+            if (cfg == null || (DateTime.UtcNow - _lastAsked).TotalSeconds > 2) { Thread.Sleep(200); _last = DateTime.MinValue; continue; }
+            double intervalMs = 120 - 87 * cfg.Responsiveness / 100.0; // ~8 Hz when subtle … ~30 Hz when intense
+            double since = (DateTime.UtcNow - _last).TotalMilliseconds;
+            if (since < intervalMs) { Thread.Sleep((int)Math.Max(1, intervalMs - since)); continue; }
+            _captureStarted = DateTime.UtcNow;
+            // test hook: PRISMLIGHT_TEST_SCREEN_HANG_SECONDS=N makes one capture hang forever after N seconds
+            if (!_testHung && int.TryParse(Environment.GetEnvironmentVariable("PRISMLIGHT_TEST_SCREEN_HANG_SECONDS"), out var hangAfter)
+                && (DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalSeconds > hangAfter)
+            { _testHung = true; Thread.Sleep(Timeout.Infinite); }
+            Capture(cfg, gen);
+            if (Interlocked.Read(ref _generation) != gen) return; // replaced while this capture was hung: don't publish
+            _captureStarted = default;
+            lock (_outLock) Array.Copy(_out, _published, Columns);
+        }
+    }
+
+    void Capture(ScreenSync cfg, long gen)
+    {
         double resp = cfg.Responsiveness / 100.0;
-        double intervalMs = 120 - 87 * resp; // ~8 Hz when subtle … ~30 Hz when intense
         var now = DateTime.UtcNow;
-        double dt = (now - _last).TotalSeconds;
-        if (dt * 1000 < intervalMs) return _out;
+        double dt = _last == DateTime.MinValue ? 0.1 : (now - _last).TotalSeconds;
         _last = now;
         dt = Math.Min(dt, 0.5);
         try
@@ -189,6 +253,7 @@ public sealed class ScreenSampler : IDisposable
                 ReleaseDC(IntPtr.Zero, hdcSrc);
                 g.ReleaseHdc(hdcDst);
             }
+            if (Interlocked.Read(ref _generation) != gen) return; // this thread was replaced while the copy hung
             using (var g = Graphics.FromImage(_small))
             {
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
@@ -227,7 +292,6 @@ public sealed class ScreenSampler : IDisposable
             }
         }
         catch { /* e.g. secure desktop / lock screen */ }
-        return _out;
     }
 
     /// <summary>Colour boost and brightness dynamics.</summary>
@@ -259,5 +323,5 @@ public sealed class ScreenSampler : IDisposable
     [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr hdc, int mode);
     [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h, IntPtr src, int sx, int sy, int sw, int sh, int rop);
 
-    public void Dispose() => _small.Dispose();
+    public void Dispose() { Interlocked.Increment(ref _generation); }
 }
