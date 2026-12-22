@@ -54,6 +54,7 @@ public sealed class Engine : IDisposable
     readonly CpuMonitor _cpu = new();
     readonly ScreenSampler _screen = new();
     readonly HueOutput _hue = new();
+    readonly OrgbIo _io = new(); // every OpenRGB call goes through this, with a time limit
     DateTime _nextConnect = DateTime.MinValue;
     bool _launchedOpenRgb;
     // HID LampArray devices (e.g. ROG keyboards on the Omni receiver) drop back to their own "Autonomous" effect when
@@ -118,7 +119,7 @@ public sealed class Engine : IDisposable
                 if (!s.ZoneSizes.TryGetValue(Key(d) + "|" + z.Name, out var want)) continue;
                 want = (int)Math.Clamp(want, z.LedsMin, z.LedsMax);
                 if (want == z.LedCount) continue;
-                _client!.ResizeZone(d.Index, (int)z.Index, want);
+                _io.Run(() => _client!.ResizeZone(d.Index, (int)z.Index, want));
                 changed = true;
             }
         return changed;
@@ -207,6 +208,13 @@ public sealed class Engine : IDisposable
                 Disconnect();
             }
 
+            if (_io.Broken)
+            {
+                _io.Broken = false;
+                Diag.Log("OpenRGB stopped answering (in " + _io.BrokenIn + ") — reconnecting");
+                Status = "OpenRGB stopped answering — reconnecting…";
+                Disconnect(); _nextConnect = DateTime.UtcNow.AddSeconds(1);
+            }
             _phase = "between frames";
             int fps = Math.Clamp(s.Fps, 5, 60);
             double wait = 1.0 / fps - (sw.Elapsed.TotalSeconds - now);
@@ -248,18 +256,19 @@ public sealed class Engine : IDisposable
 
     void Disconnect()
     {
-        try { _client?.Dispose(); } catch { }
+        var old = _client; // disposed in the background: a client stuck mid-request must not block the engine
+        if (old != null) Task.Run(() => { try { old.Dispose(); } catch { } });
         _client = null; _devices = Array.Empty<Device>(); _lastSent.Clear(); _layoutDirty = true;
     }
 
     void ScanDevices(Settings s)
     {
         _rescan = false;
-        _devices = _client is { Connected: true } ? _client.GetAllControllerData() : Array.Empty<Device>();
+        _devices = _client is { Connected: true } ? _io.Run(() => _client.GetAllControllerData(), 8000) : Array.Empty<Device>();
         if (_client is { Connected: true } && ApplyZoneSizes(s))
         {
             Thread.Sleep(200);
-            _devices = _client.GetAllControllerData();
+            _devices = _io.Run(() => _client.GetAllControllerData(), 8000);
             _rescan = false; // our own resize triggers a DeviceListUpdated; already handled
         }
         ResizableZones = _devices.SelectMany(d => d.Zones.Where(z => z.LedsMax > z.LedsMin)
@@ -436,7 +445,7 @@ public sealed class Engine : IDisposable
         // PC parts that just left PrismLight's control (section switched off) go dark instead of freezing on their last colour
         if (_client is { Connected: true })
             foreach (var (dev, _, _) in _spans.Where(o => !spans.Any(n => n.Item1 == o.deviceIndex)))
-                try { if (dev >= 0 && dev < _devices.Length) _client.UpdateLeds(dev, new Color[_devices[dev].Leds.Length]); } catch { }
+                try { if (dev >= 0 && dev < _devices.Length) _io.Run(() => _client.UpdateLeds(dev, new Color[_devices[dev].Leds.Length])); } catch { }
         _spans = spans.ToArray();
         _lastSent.Clear();
 
@@ -477,12 +486,12 @@ public sealed class Engine : IDisposable
         int auto = Array.FindIndex(d.Modes, m => m.Name == "Autonomous");
         if (direct >= 0 && auto >= 0)
         {
-            _client!.UpdateMode(idx, auto);
+            _io.Run(() => _client!.UpdateMode(idx, auto));
             Thread.Sleep(100);
-            _client.UpdateMode(idx, direct);
+            _io.Run(() => _client!.UpdateMode(idx, direct));
             _lampArrays.Add((idx, direct));
         }
-        else _client!.SetCustomMode(idx);
+        else _io.Run(() => _client!.SetCustomMode(idx));
         _lastSent.Remove(idx); // force a full frame
     }
 
@@ -494,7 +503,7 @@ public sealed class Engine : IDisposable
         _nextReassert = DateTime.UtcNow.AddSeconds(15);
         foreach (var (dev, direct) in _lampArrays)
         {
-            _client.UpdateMode(dev, direct);
+            _io.Run(() => _client!.UpdateMode(dev, direct));
             _lastSent.Remove(dev); // resend colours too, in case the device forgot them
         }
     }
@@ -559,7 +568,7 @@ public sealed class Engine : IDisposable
                 if (!changed && (buf[i].R != prev[i].R || buf[i].G != prev[i].G || buf[i].B != prev[i].B)) changed = true;
             }
             if (!changed) continue;
-            _client.UpdateLeds(dev, buf);
+            _io.Run(() => _client!.UpdateLeds(dev, buf));
             _lastSent[dev] = buf;
         }
     }
