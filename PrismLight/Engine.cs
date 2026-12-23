@@ -127,6 +127,42 @@ public sealed class Engine : IDisposable
 
     public void Rescan() => _rescan = true;
 
+    DateTime _nextDeviceCheck = DateTime.MinValue, _missingSince = DateTime.MinValue;
+    bool _openRgbRestarted;
+    const string OpenRgbTask = "PrismLight - OpenRGB (admin)";
+
+    /// <summary>Every 10 s: (1) if OpenRGB's device count changed (it finished detecting after we connected, or a device
+    /// was plugged in), rescan; (2) if PC devices that are in a zone have been missing for a minute — at boot OpenRGB can
+    /// collide with NZXT CAM and give up before reaching some devices — restart OpenRGB once via its admin sign-in task.</summary>
+    void CheckDevices(Settings s)
+    {
+        if (DateTime.UtcNow < _nextDeviceCheck || _client is not { Connected: true }) return;
+        _nextDeviceCheck = DateTime.UtcNow.AddSeconds(10);
+        int count = _io.Run(() => _client.GetControllerCount());
+        if (count != _devices.Length) { _rescan = true; return; }
+        var have = _devices.Select(Key).ToHashSet();
+        // test hook: PRISMLIGHT_TEST_HIDE_DEVICE=text pretends devices whose key contains it weren't found
+        if (Environment.GetEnvironmentVariable("PRISMLIGHT_TEST_HIDE_DEVICE") is { Length: > 0 } hide) have.RemoveWhere(k => k.Contains(hide, StringComparison.OrdinalIgnoreCase));
+        var missing = s.Sections.SelectMany(x => x.Devices).Where(k => !k.StartsWith("hue:", StringComparison.Ordinal))
+                       .Where(k => !s.DisabledDevices.Contains(k) && !have.Contains(k)).Distinct().ToList();
+        if (missing.Count == 0) { _missingSince = DateTime.MinValue; return; }
+        if (_missingSince == DateTime.MinValue) { _missingSince = DateTime.UtcNow; return; }
+        if (_openRgbRestarted || (DateTime.UtcNow - _missingSince).TotalSeconds < 60) return;
+        _openRgbRestarted = true; // once per run, so a device that's really unplugged doesn't cause restart loops
+        Diag.Log("OpenRGB didn't find " + string.Join(", ", missing.Select(k => k.Split('|')[0])) + " — restarting OpenRGB to detect again");
+        Status = "Some devices are missing — restarting OpenRGB…";
+        Task.Run(() =>
+        {
+            try
+            {
+                using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Run /TN \"{OpenRgbTask}\"") { CreateNoWindow = true, UseShellExecute = false });
+                p?.WaitForExit(10000);
+                if (p is { ExitCode: not 0 }) Diag.Log("Couldn't run the OpenRGB sign-in task (is it installed? tools/install-startup-task.ps1)");
+            }
+            catch (Exception ex) { Diag.Log("Couldn't restart OpenRGB: " + ex.Message); }
+        });
+    }
+
     void UpdateSchedule(Settings s, int r, SectionRun run)
     {
         if (DateTime.Now < run.NextCheck) return;
@@ -156,6 +192,7 @@ public sealed class Engine : IDisposable
             {
                 _phase = "connecting to OpenRGB"; EnsureConnected(s);
                 _phase = "checking the Hue bridge"; RetryHueIfNeeded(s);
+                _phase = "checking devices"; CheckDevices(s);
                 if (_rescan) { _phase = "scanning devices"; ScanDevices(s); }
                 if (_layoutDirty) { _phase = "building the layout"; BuildLayout(s); }
                 _phase = "schedules";

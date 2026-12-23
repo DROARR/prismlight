@@ -576,8 +576,26 @@ sealed class MainForm : Form
         _hueRooms.ItemCheck += (_, e) =>
         {
             if (_syncing) return; // ticks made while the list is being filled are not user changes
-            int idx = e.Index; bool on = e.NewValue == CheckState.Checked;
-            BeginInvoke(() => SetRoomInZone(idx, on));
+            if (!_userTick) { e.NewValue = e.CurrentValue; return; } // e.g. Windows toggling on a second click of the name
+            if (e.Index < 0 || e.Index >= _hueRooms.Items.Count) return;
+            // which room, and for which zone, is decided now: the list may be rebuilt before the change runs
+            var g = ((HueGroupItem)_hueRooms.Items[e.Index]).Group; int zone = _sec;
+            bool on = e.NewValue == CheckState.Checked;
+            BeginInvoke(() => SetRoomInZone(g, zone, on));
+        };
+        // only a click on the tick box changes membership; clicking a room's name just selects it (to read or flash it)
+        _hueRooms.MouseDown += (_, e) =>
+        {
+            int i = _hueRooms.IndexFromPoint(e.Location);
+            if (i < 0 || e.Button != MouseButtons.Left) return;
+            int box = SystemInformation.MenuCheckSize.Width + 6;
+            if (e.X <= _hueRooms.GetItemRectangle(i).Left + box) BeginInvoke(() => ToggleRoom(i));
+        };
+        _hueRooms.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode != Keys.Space || _hueRooms.SelectedIndex < 0) return;
+            e.Handled = e.SuppressKeyPress = true;
+            ToggleRoom(_hueRooms.SelectedIndex);
         };
         _hueRooms.SelectedIndexChanged += (_, _) => ShowRoomDetails();
         page.Controls.Add(_hueRooms);
@@ -603,7 +621,8 @@ sealed class MainForm : Form
 
     // ───────── Philips Hue tab: pick one of YOUR zones, tick the Hue rooms that belong to it ─────────
     readonly ComboBox _hueZonePick = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 280, FlatStyle = FlatStyle.Flat };
-    readonly CheckedListBox _hueRooms = new() { Width = 600, Height = 220, BorderStyle = BorderStyle.None, CheckOnClick = true, IntegralHeight = false };
+    readonly CheckedListBox _hueRooms = new() { Width = 600, Height = 220, BorderStyle = BorderStyle.None, CheckOnClick = false, IntegralHeight = false };
+    bool _userTick; // set only while a real click on a tick box (or Space) is changing a room's tick
     readonly Label _zoneInfo = new() { AutoSize = true, ForeColor = Dim, Margin = new Padding(3, 6, 3, 3), MaximumSize = new Size(600, 0), UseMnemonic = false };
     readonly Label _zoneWarn = new() { AutoSize = true, ForeColor = Color.FromArgb(255, 190, 80), MaximumSize = new Size(600, 0), UseMnemonic = false };
     readonly Label _zoneSummary = new() { AutoSize = true, ForeColor = Accent, MaximumSize = new Size(600, 0), Margin = new Padding(3, 10, 3, 3), UseMnemonic = false };
@@ -661,16 +680,28 @@ sealed class MainForm : Form
             : $"⚠ {shared} of its {g.Lights.Count} lights are run by {string.Join(", ", others)}.";
     }
 
-    void SetRoomInZone(int index, bool inZone)
+    void ToggleRoom(int i)
     {
-        if (_sec == 0 || index < 0 || index >= _hueRooms.Items.Count) return;
-        var g = ((HueGroupItem)_hueRooms.Items[index]).Group;
-        bool already = _s.HueGroups.Contains(g.Id) && _s.SectionOf(g.Key) == _sec;
+        if (i < 0 || i >= _hueRooms.Items.Count) return;
+        _userTick = true;
+        try { _hueRooms.SetItemChecked(i, !_hueRooms.GetItemChecked(i)); }
+        finally { _userTick = false; }
+    }
+
+    void SetRoomInZone(HueGroup g, int zone, bool inZone)
+    {
+        if (zone == 0 || zone > _s.Sections.Count) return;
+        bool already = _s.HueGroups.Contains(g.Id) && _s.SectionOf(g.Key) == zone;
         if (already == inZone) return; // nothing changed
         if (inZone)
         {
+            int owner = _s.HueGroups.Contains(g.Id) ? _s.SectionOf(g.Key) : 0;
+            if (owner > 0 && owner != zone && MessageBox.Show(this,
+                    $"\"{g.Name}\" is in zone \"{SectionName(owner)}\". Move it to \"{SectionName(zone)}\"?", "PrismLight",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            { ShowZone(); return; } // put the tick back the way it was
             if (!_s.HueGroups.Contains(g.Id)) _s.HueGroups.Add(g.Id);
-            AssignToSection(g.Key, _sec);
+            AssignToSection(g.Key, zone);
             _s.HueEnabled = true;
         }
         else
