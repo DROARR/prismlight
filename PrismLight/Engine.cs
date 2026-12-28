@@ -128,7 +128,6 @@ public sealed class Engine : IDisposable
     public void Rescan() => _rescan = true;
 
     DateTime _nextDeviceCheck = DateTime.MinValue, _missingSince = DateTime.MinValue;
-    bool _openRgbRestarted;
     const string OpenRgbTask = "PrismLight - OpenRGB (admin)";
 
     /// <summary>Every 10 s: (1) if OpenRGB's device count changed (it finished detecting after we connected, or a device
@@ -147,20 +146,45 @@ public sealed class Engine : IDisposable
                        .Where(k => !s.DisabledDevices.Contains(k) && !have.Contains(k)).Distinct().ToList();
         if (missing.Count == 0) { _missingSince = DateTime.MinValue; return; }
         if (_missingSince == DateTime.MinValue) { _missingSince = DateTime.UtcNow; return; }
-        if (_openRgbRestarted || (DateTime.UtcNow - _missingSince).TotalSeconds < 60) return;
-        _openRgbRestarted = true; // once per run, so a device that's really unplugged doesn't cause restart loops
-        Diag.Log("OpenRGB didn't find " + string.Join(", ", missing.Select(k => k.Split('|')[0])) + " — restarting OpenRGB to detect again");
+        // up to two tries per run (3 minutes apart), so a device that's really unplugged doesn't cause restart loops
+        if (_openRgbRestarts >= 2 || (DateTime.UtcNow - _missingSince).TotalSeconds < 60 || DateTime.UtcNow < _nextOpenRgbRestart) return;
+        _openRgbRestarts++; _nextOpenRgbRestart = DateTime.UtcNow.AddMinutes(3);
+        Diag.Log("OpenRGB didn't find " + string.Join(", ", missing.Select(k => k.Split('|')[0])) + $" — restarting OpenRGB to detect again (try {_openRgbRestarts} of 2)");
         Status = "Some devices are missing — restarting OpenRGB…";
-        Task.Run(() =>
+        Task.Run(RestartOpenRgb);
+    }
+    int _openRgbRestarts;
+    DateTime _nextOpenRgbRestart = DateTime.MinValue;
+
+    /// <summary>Restarts OpenRGB through its admin sign-in task. NZXT CAM holds the NZXT controller in a way that makes
+    /// OpenRGB's detection stall on it and give up before reaching the devices after it (such as the keyboard), so CAM
+    /// is closed while OpenRGB detects, then reopened (it shares the controller fine once OpenRGB has it).</summary>
+    static void RestartOpenRgb()
+    {
+        string? cam = null;
+        try
         {
-            try
+            var procs = Process.GetProcessesByName("NZXT CAM");
+            foreach (var p in procs) { try { cam ??= p.MainModule?.FileName; } catch { } }
+            if (procs.Length > 0)
             {
-                using var p = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Run /TN \"{OpenRgbTask}\"") { CreateNoWindow = true, UseShellExecute = false });
-                p?.WaitForExit(10000);
-                if (p is { ExitCode: not 0 }) Diag.Log("Couldn't run the OpenRGB sign-in task (is it installed? tools/install-startup-task.ps1)");
+                cam ??= @"C:\Program Files\NZXT CAM\NZXT CAM.exe";
+                foreach (var p in procs.Concat(Process.GetProcessesByName("cam_helper"))) { try { p.Kill(); } catch { } }
+                Diag.Log("Closed NZXT CAM while OpenRGB detects devices");
+                Thread.Sleep(3000);
             }
-            catch (Exception ex) { Diag.Log("Couldn't restart OpenRGB: " + ex.Message); }
-        });
+            using var t = Process.Start(new ProcessStartInfo("schtasks.exe", $"/Run /TN \"{OpenRgbTask}\"") { CreateNoWindow = true, UseShellExecute = false });
+            t?.WaitForExit(10000);
+            if (t is { ExitCode: not 0 }) Diag.Log("Couldn't run the OpenRGB sign-in task (is it installed? tools/install-startup-task.ps1)");
+            Thread.Sleep(30000); // the task restarts OpenRGB, which needs a few seconds to detect everything
+        }
+        catch (Exception ex) { Diag.Log("Couldn't restart OpenRGB: " + ex.Message); }
+        finally
+        {
+            if (cam != null && File.Exists(cam))
+                try { Process.Start(new ProcessStartInfo(cam, "--startup") { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized }); Diag.Log("Reopened NZXT CAM"); }
+                catch (Exception ex) { Diag.Log("Couldn't reopen NZXT CAM: " + ex.Message); }
+        }
     }
 
     void UpdateSchedule(Settings s, int r, SectionRun run)
